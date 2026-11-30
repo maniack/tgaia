@@ -33,6 +33,11 @@ app:
     listen: 127.0.0.1:9090
     # OTLP/HTTP trace endpoint. Empty disables trace export.
     otlp_endpoint: ""
+    # Fraction of jobs (root traces) whose spans are exported, 0..1.
+    sample_ratio: 0.1
+    # Log the last ~300 characters of model output when an LLM call fails or
+    # is aborted. This is user content; keep it off unless diagnosing.
+    log_stream_tail: false
 
   llm:
     # OpenAI-compatible provider base URL. Required when mock is false.

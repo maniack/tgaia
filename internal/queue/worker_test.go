@@ -276,3 +276,18 @@ func TestWorkerBackoffBounded(t *testing.T) {
 		t.Fatal("retry cap ignored")
 	}
 }
+
+func TestFallbackDetailOnlyForConstants(t *testing.T) {
+	if got := fallbackDetail(context.DeadlineExceeded); got != "context deadline exceeded" {
+		t.Fatal(got)
+	}
+	if got := fallbackDetail(errors.New("reading tool checkpoint failed")); got != "reading tool checkpoint failed" {
+		t.Fatal(got)
+	}
+	if got := fallbackDetail(errors.New(`pq: duplicate key value "user text"`)); got != "unspecified" {
+		t.Fatal(got)
+	}
+	if got := fallbackDetail(errors.New("Привет, напомни мне")); got != "unspecified" {
+		t.Fatal(got)
+	}
+}

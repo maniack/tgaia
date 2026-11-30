@@ -10,7 +10,7 @@ func AllowedSettingScope(scope, name string) bool {
 	if scope == "" || scope == "shared" {
 		return name != "role" && name != "listen" && name != "public_url"
 	}
-	if name == "log_level" || name == "observability.otlp_endpoint" {
+	if name == "log_level" || name == "observability.otlp_endpoint" || name == "observability.sample_ratio" || name == "observability.log_stream_tail" {
 		return scope == "api" || scope == "worker"
 	}
 	if scope == "api" {

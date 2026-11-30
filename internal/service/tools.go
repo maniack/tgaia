@@ -8,6 +8,11 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"time"
+
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 
 	"github.com/maniack/tgaia/internal/chat"
 	"github.com/maniack/tgaia/internal/llm"
@@ -80,14 +85,19 @@ func unfinished(phase string) error {
 //   - plain text instead of a call is kept as a draft and the model is asked
 //     once more with terminal tools only; if it still does not call one, a
 //     plain completion over the assembled context is used as the reply.
-func (e *Engine) run(ctx context.Context, t turn) (result turnResult, _ error) {
+func (e *Engine) run(ctx context.Context, t turn) (result turnResult, err error) {
+	defer func() {
+		if class, _ := queue.Classify(err); class == "llm_invalid" && queue.Detail(err) == "" {
+			err = queue.WithDetail(err, fmt.Sprintf("no terminal call rounds:%d calls:%d denied:%d", result.Rounds, result.ToolCalls, result.DeniedCalls))
+		}
+	}()
 	model, ok := e.Model.(toolModel)
 	if !ok {
 		// A model without function calling can only answer in text.
 		if err := e.reserveModel(ctx, t.job, t.compaction); err != nil {
 			return result, err
 		}
-		text, err := e.Model.Complete(e.callContext(ctx, t, false), t.messages)
+		text, err := e.complete(ctx, t, "plain", "", false, t.messages)
 		if err != nil {
 			return result, err
 		}
@@ -106,17 +116,21 @@ func (e *Engine) run(ctx context.Context, t turn) (result turnResult, _ error) {
 	denied := 0
 	defer func() { result.ToolCalls = calls; result.DeniedCalls = denied }()
 	uncertain, forced, noThinking := false, false, false
-	ranAny := false // at least one tool actually executed (ran=true)
+	wasFinal := false // terminal-only offering already logged
+	ranAny := false   // at least one tool actually executed (ran=true)
 	draft := ""
-	last := "" // Previous call signature; models sometimes loop on one call.
+	retry := "" // Why the next model turn repeats an earlier one; see llm.WithReason.
+	last := ""  // Previous call signature; models sometimes loop on one call.
 	for round := 0; ; round++ {
 		result.Rounds = round + 1
 		if round >= t.rounds+3 {
 			if !ranAny {
 				// The model never called any tool; there is no assembled context
 				// worth completing over. Surface the failure.
+				e.branch(ctx, t, round, "rounds_exhausted", "ran_any", false)
 				return result, unfinished(fmt.Sprintf("tool_turn:%d", round))
 			}
+			e.branch(ctx, t, round, "fallback_complete", "reason", "rounds_exhausted", "draft", draft != "")
 			// The provider keeps ignoring tool_choice after real tool use.
 			// Fall back to a plain completion over the assembled input. The draft
 			// (if any) is a working note, not an answer — complete over the full
@@ -124,7 +138,7 @@ func (e *Engine) run(ctx context.Context, t turn) (result turnResult, _ error) {
 			if err := e.reserveModel(ctx, t.job, t.compaction); err != nil {
 				return result, queue.WithPhase(err, fmt.Sprintf("tool_turn:%d", round))
 			}
-			text, err := e.Model.Complete(e.callContext(ctx, t, noThinking), input)
+			text, err := e.complete(ctx, t, fmt.Sprintf("fallback_complete:%d", round), "rounds_exhausted", noThinking, input)
 			if err != nil {
 				return result, queue.WithPhase(err, fmt.Sprintf("tool_turn:%d", round))
 			}
@@ -135,6 +149,19 @@ func (e *Engine) run(ctx context.Context, t turn) (result turnResult, _ error) {
 			return result, nil
 		}
 		final := forced || len(t.actions) == 0 || round >= t.rounds-1 || calls >= t.calls || uncertain
+		if final && len(t.actions) > 0 && !wasFinal {
+			wasFinal = true
+			reason := "rounds"
+			switch {
+			case forced:
+				reason = "forced"
+			case uncertain:
+				reason = "uncertain"
+			case calls >= t.calls:
+				reason = "calls"
+			}
+			e.branch(ctx, t, round, "terminal_only", "reason", reason, "calls", calls, "denied", denied)
+		}
 		offered := t.terminal
 		if !final {
 			offered = append(append([]llm.Tool(nil), t.actions...), t.terminal...)
@@ -154,6 +181,7 @@ func (e *Engine) run(ctx context.Context, t turn) (result turnResult, _ error) {
 			saved = step.Result
 		}
 		if saved != "" {
+			e.branch(ctx, t, round, "replay_turn")
 			if json.Unmarshal([]byte(saved), &message) != nil {
 				return result, errors.New("invalid saved tool turn")
 			}
@@ -163,27 +191,30 @@ func (e *Engine) run(ctx context.Context, t turn) (result turnResult, _ error) {
 			}
 			var err error
 			callNoThinking := noThinking
-			message, err = model.CompleteTools(e.callContext(ctx, t, callNoThinking), input, offered)
+			message, err = e.completeTools(ctx, model, t, key, retry, callNoThinking, input, offered)
 			if truncated(err) && !noThinking {
 				// Reasoning ate the output budget; a call needs far less.
+				e.branch(ctx, t, round, "truncated_retry_nothink")
 				noThinking = true
 				if err = e.reserveModel(ctx, t.job, t.compaction); err != nil {
 					return result, queue.WithPhase(err, phase)
 				}
-				message, err = model.CompleteTools(e.callContext(ctx, t, true), input, offered)
+				message, err = e.completeTools(ctx, model, t, fmt.Sprintf("turn_nothink:%d", round), "truncated_retry_nothink", true, input, offered)
 			}
 			if truncated(err) && !final {
-				forced = true
+				e.branch(ctx, t, round, "truncated_forced")
+				forced, retry = true, "truncated_forced"
 				continue
 			}
 			if class, _ := queue.Classify(err); draft != "" && (class == "llm_invalid" || truncated(err)) {
 				// The terminal-only retry failed: fall back to a plain completion over
 				// the full assembled context so the user gets a proper answer rather
 				// than the raw working note.
+				e.branch(ctx, t, round, "fallback_complete", "reason", "forced_turn_failed", "class", class)
 				if ferr := e.reserveModel(ctx, t.job, t.compaction); ferr != nil {
 					return result, queue.WithPhase(ferr, phase)
 				}
-				text, ferr := e.Model.Complete(e.callContext(ctx, t, true), input)
+				text, ferr := e.complete(ctx, t, fmt.Sprintf("fallback_complete:%d", round), "forced_turn_failed", true, input)
 				if ferr != nil || strings.TrimSpace(text) == "" {
 					return result, queue.WithPhase(err, phase)
 				}
@@ -208,21 +239,29 @@ func (e *Engine) run(ctx context.Context, t turn) (result turnResult, _ error) {
 			if draft == "" && text != "" {
 				if !ranAny {
 					// No tools executed yet: this is the answer, not a working note.
+					e.branch(ctx, t, round, "prose_answer", "content_bytes", len(text))
 					result.Prose = text
 					return result, nil
 				}
+				e.branch(ctx, t, round, "prose_draft_forced", "content_bytes", len(text))
 				draft = text
 				// Working note after tool use: ask once more with terminal tools only.
 				input = append(input, llm.Message{Role: "assistant", Content: text})
-				forced = true
+				forced, retry = true, "prose_instead_of_terminal"
 				continue
 			}
 			if draft == "" {
 				draft = text
 			}
 			if draft == "" {
+				e.branch(ctx, t, round, "empty_turn")
 				return result, unfinished(phase)
 			}
+			if text != "" {
+				// The forced turn answered in prose; that answer is not delivered.
+				e.discarded(ctx, t, round, key, len(text), t.checkpoint)
+			}
+			e.branch(ctx, t, round, "fallback_complete", "reason", "prose_after_forced", "content_bytes", len(text))
 			// draft is a working note, not a user-facing answer. Run a plain
 			// completion over the assembled context so the model writes a proper
 			// reply. Never deliver the draft: it was written for the bot's own
@@ -230,7 +269,7 @@ func (e *Engine) run(ctx context.Context, t turn) (result turnResult, _ error) {
 			if err := e.reserveModel(ctx, t.job, t.compaction); err != nil {
 				return result, queue.WithPhase(err, phase)
 			}
-			text2, err := e.Model.Complete(e.callContext(ctx, t, true), input)
+			text2, err := e.complete(ctx, t, fmt.Sprintf("fallback_complete:%d", round), "prose_after_forced", true, input)
 			if err != nil {
 				return result, queue.WithPhase(err, phase)
 			}
@@ -242,6 +281,7 @@ func (e *Engine) run(ctx context.Context, t turn) (result turnResult, _ error) {
 		}
 		for _, call := range message.ToolCalls {
 			if terminalNames[call.Function.Name] && slices.ContainsFunc(offered, func(tool llm.Tool) bool { return tool.Function.Name == call.Function.Name }) {
+				e.branch(ctx, t, round, "terminal_call", "tool", call.Function.Name, "calls", calls, "denied", denied)
 				result.Name, result.Arguments = call.Function.Name, call.Function.Arguments
 				return result, nil
 			}
@@ -284,8 +324,9 @@ func (e *Engine) run(ctx context.Context, t turn) (result turnResult, _ error) {
 		}
 		if executed {
 			idle = 0
-		} else if idle++; idle >= 2 {
-			forced = true
+		} else if idle++; idle >= 2 && !forced {
+			e.branch(ctx, t, round, "idle_forced", "denied", denied)
+			forced, retry = true, "forced_terminal_only"
 		}
 	}
 }
@@ -295,6 +336,24 @@ func (e *Engine) run(ctx context.Context, t turn) (result turnResult, _ error) {
 func (e *Engine) execute(ctx context.Context, t turn, key string, call llm.ToolCall, final, uncertain bool, last string) (output string, ran bool, err error) {
 	name := call.Function.Name
 	local := t.builtin != nil && t.builtin.handles(name)
+	ctx, span := otel.Tracer("tgaia").Start(ctx, "execute_tool "+name)
+	outcome := "executed"
+	start := time.Now()
+	defer func() {
+		span.SetAttributes(attribute.String("gen_ai.operation.name", "execute_tool"), attribute.String("gen_ai.tool.name", name), attribute.String("gen_ai.tool.call.id", call.ID), attribute.String("tgaia.tool.step", key), attribute.Bool("tgaia.tool.local", local), attribute.Bool("tgaia.tool.ran", ran), attribute.String("tgaia.tool.outcome", outcome), attribute.Int("tgaia.tool.result_bytes", len(output)), attribute.Int64("tgaia.job.id", t.job.ID))
+		if err != nil {
+			span.SetStatus(codes.Error, "tool step failed")
+		}
+		span.End()
+		if !ran || outcome != "executed" {
+			return
+		}
+		e.log().InfoContext(ctx, "tool call", "job_id", t.job.ID, "attempt", t.job.Attempt, "step", key, "tool", name, "local", local, "result_bytes", len(output), "is_error", failedResult(output), "duration_ms", time.Since(start).Milliseconds())
+	}()
+	deny := func(reason string, attrs ...any) {
+		outcome = "denied:" + reason
+		e.log().WarnContext(ctx, "tool denied", append([]any{"tool", name, "reason", reason, "job_id", t.job.ID, "attempt", t.job.Attempt, "step", key}, attrs...)...)
+	}
 	if final || !slices.ContainsFunc(t.actions, func(tool llm.Tool) bool { return tool.Function.Name == name }) {
 		reason := "not_offered"
 		if final {
@@ -307,10 +366,10 @@ func (e *Engine) execute(ctx context.Context, t turn, key string, call llm.ToolC
 				"is_error": true,
 				"content":  fmt.Sprintf("Tool budget is spent. Only these tools are available now: %s. Call one of them.", strings.Join(names, ", ")),
 			})
-			e.log().Warn("tool denied", "tool", name, "reason", reason, "job_id", t.job.ID)
+			deny(reason)
 			return string(msg), false, nil
 		}
-		e.log().Warn("tool denied", "tool", name, "reason", reason, "job_id", t.job.ID)
+		deny(reason)
 		return deniedTool, false, nil
 	}
 	if err := e.DB.Agent().CheckActions(ctx, t.job.Scope, t.job.ActorUserID); err != nil {
@@ -325,21 +384,29 @@ func (e *Engine) execute(ctx context.Context, t turn, key string, call llm.ToolC
 	case previous.State != "" && previous.Request != string(encoded):
 		return "", false, errors.New("tool intent mismatch")
 	case previous.State == "completed" || previous.State == "uncertain":
+		outcome = "replayed:" + previous.State
 		return previous.Result, true, nil
 	case previous.State == "started" && (!local || t.builtin.mutates(name)):
+		outcome = "recovered_uncertain"
+		e.log().WarnContext(ctx, "tool intent recovered as uncertain", "tool", name, "job_id", t.job.ID, "attempt", t.job.Attempt, "step", key)
 		if err := e.DB.Agent().FinishTool(ctx, t.job, key, "uncertain", uncertainTool); err != nil {
 			return "", false, err
 		}
 		return uncertainTool, true, nil
 	case name+":"+call.Function.Arguments == last:
+		deny("repeated")
 		return repeatedTool, false, nil
 	case !local && t.session == nil:
+		deny("no_session")
 		return deniedTool, false, nil
 	case uncertain:
+		deny("after_uncertain")
 		return `{"is_error":true,"content":"Not executed: an earlier call has an unknown outcome."}`, false, nil
 	}
 	if !local {
 		if err := t.session.Validate(name, call.Function.Arguments); err != nil {
+			// Validation messages are fixed strings built by the validator.
+			deny("schema", "error", err.Error())
 			msg, _ := json.Marshal(map[string]any{"is_error": true, "content": "Arguments do not match the tool schema: " + err.Error()})
 			return string(msg), false, nil
 		}
@@ -360,7 +427,8 @@ func (e *Engine) execute(ctx context.Context, t turn, key string, call llm.ToolC
 	}
 	state := "completed"
 	if err != nil {
-		e.log().Warn("tool failed", "tool", name, "job_id", t.job.ID, slog.String("error", err.Error()))
+		outcome = "failed"
+		e.log().WarnContext(ctx, "tool failed", "tool", name, "job_id", t.job.ID, "attempt", t.job.Attempt, "step", key, "duration_ms", time.Since(start).Milliseconds(), slog.String("error", err.Error()))
 		if local && !t.builtin.mutates(name) {
 			// A failed read has no side effect; report it instead of fencing.
 			output = toolError("The tool failed; its data is unavailable.")

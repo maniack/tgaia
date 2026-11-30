@@ -103,6 +103,26 @@ func Detail(err error) string {
 	return ""
 }
 
+// fallbackDetail describes a failure that carries no explicit Detail. Context
+// errors are named; other messages are used only when they look like a short
+// code-built constant (ASCII identifiers and spaces), never free text.
+func fallbackDetail(err error) string {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "context deadline exceeded"
+	case errors.Is(err, context.Canceled):
+		return "context canceled"
+	case errors.Is(err, ErrLeaseLost):
+		return "lease lost"
+	}
+	if text := err.Error(); len(text) <= 80 && constantPattern.MatchString(text) {
+		return text
+	}
+	return "unspecified"
+}
+
+var constantPattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_ ;:-]*$`)
+
 func Phase(err error) string {
 	var f *Failure
 	if errors.As(err, &f) {

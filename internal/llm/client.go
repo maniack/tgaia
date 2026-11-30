@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/maniack/tgaia/internal/config"
 	"github.com/maniack/tgaia/internal/queue"
@@ -79,7 +81,12 @@ type Client struct {
 	ceiling, firstToken, idle time.Duration
 	http                      *http.Client
 	slots                     chan struct{}
+	observer                  Observer
 }
+
+// SetObserver registers the receiver of per-call observations. It must be
+// called before the client is shared.
+func (c *Client) SetObserver(o Observer) { c.observer = o }
 
 func New(endpoint, model string, key config.Secret) (*Client, error) {
 	return NewWithLimits(endpoint, model, key, config.App{LLMThinking: true})
@@ -121,14 +128,25 @@ func transient(class string, text string) error {
 	return queue.Fail(class, false, errors.New(text))
 }
 
-func (c *Client) chat(ctx context.Context, messages []Message, schema json.RawMessage, tools []Tool) (Message, error) {
-	ctx, span := otel.Tracer("tgaia").Start(ctx, "llm.chat")
-	defer span.End()
+func (c *Client) chat(ctx context.Context, messages []Message, schema json.RawMessage, tools []Tool) (message Message, err error) {
+	call := Call{Step: Step(ctx), Reason: Reason(ctx), Model: c.model, Messages: len(messages), Schema: schema != nil}
+	for _, tool := range tools {
+		call.OfferedTools = append(call.OfferedTools, tool.Function.Name)
+	}
+	ctx, span := otel.Tracer("tgaia").Start(ctx, "chat "+c.model, trace.WithSpanKind(trace.SpanKindClient))
+	p := &progress{}
+	start := time.Now()
+	var reqCtx context.Context
+	defer func() { err = c.observe(ctx, span, &call, p, start, reqCtx, err) }()
 	select {
 	case c.slots <- struct{}{}:
 		defer func() { <-c.slots }()
 	case <-ctx.Done():
 		return Message{}, ctx.Err()
+	}
+	start = time.Now() // Waiting for a slot is not part of the request.
+	if c.observer != nil {
+		defer c.observer.BeginLLM(ctx)()
 	}
 	total := 0
 	for _, m := range messages {
@@ -144,6 +162,7 @@ func (c *Client) chat(ctx context.Context, messages []Message, schema json.RawMe
 		encoded, _ := json.Marshal(m)
 		total += len(encoded)
 	}
+	call.InputBytes = total
 	if total > c.inputBytes {
 		return Message{}, terminal(ClassBudget, "LLM input budget exceeded")
 	}
@@ -168,6 +187,14 @@ func (c *Client) chat(ctx context.Context, messages []Message, schema json.RawMe
 			request["chat_template_kwargs"] = map[string]any{"enable_thinking": true}
 		}
 	}
+	call.MaxTokens, _ = request["max_tokens"].(int)
+	if kwargs, ok := request["chat_template_kwargs"].(map[string]any); ok {
+		call.Thinking = "off"
+		if on, _ := kwargs["enable_thinking"].(bool); on {
+			call.Thinking = "on"
+		}
+	}
+	call.ToolChoice, _ = request["tool_choice"].(string)
 	body, err := json.Marshal(request)
 	if err != nil || len(body) > 16<<20 {
 		return Message{}, terminal(ClassBudget, "encoding model request failed or budget exceeded")
@@ -185,19 +212,29 @@ func (c *Client) chat(ctx context.Context, messages []Message, schema json.RawMe
 	var watchdog *time.Timer
 	if c.firstToken > 0 {
 		watchdog = time.AfterFunc(c.firstToken, func() { cancel(errFirstToken) })
-		defer watchdog.Stop()
 	}
+	defer func() {
+		if watchdog != nil {
+			watchdog.Stop()
+		}
+	}()
+	started := false
 	alive := func() {
-		if watchdog == nil {
+		if !started {
+			// The first-token watchdog is replaced, not reset: a stall after the
+			// first byte must report errIdle.
+			started = true
+			if watchdog != nil {
+				watchdog.Stop()
+				watchdog = nil
+			}
 			if c.idle > 0 {
 				watchdog = time.AfterFunc(c.idle, func() { cancel(errIdle) })
 			}
 			return
 		}
-		if c.idle > 0 {
+		if watchdog != nil {
 			watchdog.Reset(c.idle)
-		} else {
-			watchdog.Stop()
 		}
 	}
 	classify := func(fallback string) error {
@@ -214,6 +251,7 @@ func (c *Client) chat(ctx context.Context, messages []Message, schema json.RawMe
 	if err != nil {
 		return Message{}, terminal(ClassInvalid, "invalid model request")
 	}
+	otel.GetTextMapPropagator().Inject(reqCtx, propagation.HeaderCarrier(req.Header))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "text/event-stream, application/json")
 	if c.key.Reveal() != "" {
@@ -242,9 +280,9 @@ func (c *Client) chat(ctx context.Context, messages []Message, schema json.RawMe
 	var result assembled
 	if first == '{' {
 		// A gateway that ignores stream=true answers with a plain JSON body.
-		result, err = readJSON(reader)
+		result, err = readJSON(reader, p)
 	} else {
-		result, err = readStream(reader, alive)
+		result, err = readStream(reader, alive, p)
 	}
 	if err != nil {
 		if reqCtx.Err() != nil || ctx.Err() != nil {
@@ -289,6 +327,31 @@ type assembled struct {
 	calls                            []ToolCall
 }
 
+type rawUsage struct {
+	PromptTokens            int `json:"prompt_tokens"`
+	CompletionTokens        int `json:"completion_tokens"`
+	CompletionTokensDetails *struct {
+		ReasoningTokens int `json:"reasoning_tokens"`
+	} `json:"completion_tokens_details"`
+}
+
+// progress accumulates what a request has produced so far. It survives a
+// failed read, so an aborted generation can still be measured.
+type progress struct {
+	content, reasoning strings.Builder
+	chunks             int
+	first              time.Time // First content, reasoning or tool-call delta.
+	finish             string
+	calls              []string
+	usage              *rawUsage
+}
+
+func (p *progress) token() {
+	if p.first.IsZero() {
+		p.first = time.Now()
+	}
+}
+
 func peekNonSpace(r *bufio.Reader) (byte, error) {
 	for {
 		b, err := r.ReadByte()
@@ -330,7 +393,7 @@ func (m rawMessage) reasoning() string {
 	return ""
 }
 
-func readJSON(r io.Reader) (assembled, error) {
+func readJSON(r io.Reader, prog *progress) (assembled, error) {
 	data, err := io.ReadAll(io.LimitReader(r, maxOutputBytes+1))
 	if err != nil || len(data) > maxOutputBytes {
 		return assembled{}, transient(ClassInvalid, "invalid LLM response size")
@@ -340,26 +403,35 @@ func readJSON(r io.Reader) (assembled, error) {
 			Message      rawMessage `json:"message"`
 			FinishReason string     `json:"finish_reason"`
 		} `json:"choices"`
+		Usage *rawUsage `json:"usage"`
 	}
 	if err := json.Unmarshal(data, &body); err != nil || len(body.Choices) != 1 {
 		return assembled{}, transient(ClassInvalid, "incomplete model response")
 	}
+	prog.chunks = 1
+	prog.token()
+	prog.usage = body.Usage
 	choice := body.Choices[0]
 	out := assembled{role: choice.Message.Role, reasoning: choice.Message.reasoning(), finish: choice.FinishReason}
 	if choice.Message.Content != nil {
 		out.content = *choice.Message.Content
 	}
+	prog.content.WriteString(out.content)
+	prog.reasoning.WriteString(out.reasoning)
+	prog.finish = out.finish
 	for _, call := range choice.Message.ToolCalls {
 		out.calls = append(out.calls, ToolCall{ID: call.ID, Type: call.Type, Function: ToolFunction{Name: call.Function.Name, Arguments: call.Function.Arguments}})
+		prog.calls = append(prog.calls, call.Function.Name)
 	}
 	return out, nil
 }
 
 // readStream assembles OpenAI-style SSE deltas. Tool calls arrive in fragments
-// keyed by index; arguments are concatenated in order of arrival.
-func readStream(r *bufio.Reader, alive func()) (assembled, error) {
+// keyed by index; arguments are concatenated in order of arrival. Content and
+// reasoning accumulate in prog, so a failed read still shows what arrived.
+func readStream(r *bufio.Reader, alive func(), prog *progress) (assembled, error) {
 	var out assembled
-	var content, reasoning strings.Builder
+	content, reasoning := &prog.content, &prog.reasoning
 	type partial struct {
 		call ToolCall
 		args strings.Builder
@@ -386,10 +458,15 @@ func readStream(r *bufio.Reader, alive func()) (assembled, error) {
 						Delta        rawMessage `json:"delta"`
 						FinishReason *string    `json:"finish_reason"`
 					} `json:"choices"`
+					Usage *rawUsage       `json:"usage"`
 					Error json.RawMessage `json:"error"`
 				}
 				if json.Unmarshal(payload, &chunk) != nil {
 					return assembled{}, transient(ClassInvalid, "invalid LLM stream chunk")
+				}
+				prog.chunks++
+				if chunk.Usage != nil {
+					prog.usage = chunk.Usage
 				}
 				if len(chunk.Error) > 0 && !bytes.Equal(chunk.Error, []byte("null")) {
 					return assembled{}, transient(ClassUpstream, "LLM reported a stream error")
@@ -399,13 +476,18 @@ func readStream(r *bufio.Reader, alive func()) (assembled, error) {
 					if delta.Role != "" {
 						out.role = delta.Role
 					}
-					if delta.Content != nil {
+					if delta.Content != nil && *delta.Content != "" {
+						prog.token()
 						content.WriteString(*delta.Content)
 						size += len(*delta.Content)
 					}
 					if text := delta.reasoning(); text != "" {
+						prog.token()
 						reasoning.WriteString(text)
 						size += len(text)
+					}
+					if len(delta.ToolCalls) > 0 {
+						prog.token()
 					}
 					for i, fragment := range delta.ToolCalls {
 						index := i
@@ -434,6 +516,7 @@ func readStream(r *bufio.Reader, alive func()) (assembled, error) {
 					}
 					if choice.FinishReason != nil && *choice.FinishReason != "" {
 						out.finish = *choice.FinishReason
+						prog.finish = out.finish
 					}
 				}
 				if size > maxOutputBytes {
@@ -463,6 +546,7 @@ func readStream(r *bufio.Reader, alive func()) (assembled, error) {
 		}
 		p.call.Function.Arguments = p.args.String()
 		out.calls = append(out.calls, p.call)
+		prog.calls = append(prog.calls, p.call.Function.Name)
 	}
 	if out.role == "" {
 		out.role = "assistant"

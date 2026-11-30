@@ -54,3 +54,18 @@ type Store interface {
 }
 
 type Handler func(context.Context, Job) error
+
+type jobKey struct{}
+
+// WithJob attaches the running job to ctx so that nested calls (LLM, MCP) can
+// label their logs, metrics and spans without threading the job through every
+// signature.
+func WithJob(ctx context.Context, j Job) context.Context {
+	return context.WithValue(ctx, jobKey{}, j)
+}
+
+// JobFrom returns the job attached by WithJob.
+func JobFrom(ctx context.Context) (Job, bool) {
+	j, ok := ctx.Value(jobKey{}).(Job)
+	return j, ok
+}

@@ -15,6 +15,8 @@ import (
 type App struct {
 	Limits                map[string]string
 	OTLPEndpoint          string
+	TraceSampleRatio      float64 // observability.sample_ratio, 0..1.
+	LogStreamTail         bool    // observability.log_stream_tail: log model output tails of failed calls.
 	ObservabilityListen   string
 	DefaultPromptFile        string
 	BehaviorReviewerFile     string
@@ -56,8 +58,10 @@ type Bot struct {
 type appSchema struct {
 	Limits        map[string]string `yaml:"limits"`
 	Observability struct {
-		OTLPEndpoint string `yaml:"otlp_endpoint"`
-		Listen       string `yaml:"listen"`
+		OTLPEndpoint  string `yaml:"otlp_endpoint"`
+		SampleRatio   string `yaml:"sample_ratio"`
+		LogStreamTail string `yaml:"log_stream_tail"`
+		Listen        string `yaml:"listen"`
 	} `yaml:"observability"`
 	MCP struct {
 		Servers map[string]mcpServerSchema `yaml:"servers"`
@@ -115,9 +119,17 @@ func (f *File) App() (App, error) {
 	}
 	c := App{AgentID: get("agent_id", "TGAIA_AGENT_ID", ""), Listen: get("listen", "TGAIA_LISTEN", ""), PublicURL: get("public_url", "TGAIA_PUBLIC_URL", ""), Role: get("role", "TGAIA_ROLE", ""), LLMEndpoint: get("llm.endpoint", "TGAIA_LLM_ENDPOINT", ""), LLMModel: get("llm.model", "TGAIA_LLM_MODEL", ""), LLMKey: NewSecret(get("llm.api_key", "TGAIA_LLM_API_KEY", "")), OIDCMode: get("oidc.mode", "TGAIA_OIDC_MODE", "oidc"), OIDCIssuer: get("oidc.issuer", "TGAIA_OIDC_ISSUER", ""), OIDCClientID: get("oidc.client_id", "TGAIA_OIDC_CLIENT_ID", ""), OIDCClientSecret: NewSecret(get("oidc.client_secret", "TGAIA_OIDC_CLIENT_SECRET", "")), SessionKey: NewSecret(get("oidc.session_key", "TGAIA_SESSION_KEY", "")), AdminGroups: splitCSV(get("oidc.admin_groups", "TGAIA_ADMIN_GROUPS", "")), TelegramMode: get("telegram.mode", "TGAIA_TELEGRAM_MODE", "webhook")}
 	c.OTLPEndpoint = get("observability.otlp_endpoint", "TGAIA_OTLP_ENDPOINT", "")
-	c.ObservabilityListen = get("observability.listen", "TGAIA_OBSERVABILITY_LISTEN", "127.0.0.1:9090")
-	c.TelegramWebhookListen = get("telegram.webhook_listen", "TGAIA_TELEGRAM_WEBHOOK_LISTEN", "")
 	var err error
+	c.ObservabilityListen = get("observability.listen", "TGAIA_OBSERVABILITY_LISTEN", "127.0.0.1:9090")
+	c.TraceSampleRatio, err = strconv.ParseFloat(get("observability.sample_ratio", "TGAIA_TRACE_SAMPLE_RATIO", "0.1"), 64)
+	if err != nil {
+		return c, errors.New("invalid observability.sample_ratio")
+	}
+	c.LogStreamTail, err = strconv.ParseBool(get("observability.log_stream_tail", "TGAIA_LOG_STREAM_TAIL", "false"))
+	if err != nil {
+		return c, errors.New("invalid observability.log_stream_tail")
+	}
+	c.TelegramWebhookListen = get("telegram.webhook_listen", "TGAIA_TELEGRAM_WEBHOOK_LISTEN", "")
 	c.TelegramAdminTools, err = strconv.ParseBool(get("telegram.admin_tools", "TGAIA_TELEGRAM_ADMIN_TOOLS", "false"))
 	if err != nil {
 		return c, errors.New("invalid telegram.admin_tools")
@@ -179,6 +191,9 @@ func (c App) Validate() error {
 		if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") {
 			return errors.New("invalid OTLP endpoint URL")
 		}
+	}
+	if !(c.TraceSampleRatio >= 0 && c.TraceSampleRatio <= 1) {
+		return errors.New("observability.sample_ratio must be between 0 and 1")
 	}
 
 	if !c.MockLLM && (c.LLMEndpoint == "" || c.LLMModel == "") {

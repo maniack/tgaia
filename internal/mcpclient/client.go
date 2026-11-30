@@ -8,6 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 	"io"
 	"log/slog"
 	"net/http"
@@ -46,6 +50,7 @@ type Session interface {
 type entry struct {
 	permit  func() bool
 	session *mcp.ClientSession
+	server  string
 	name    string
 	schema  *jsonschema.Resolved
 }
@@ -166,7 +171,7 @@ func (p *Provider) openServer(ctx context.Context, s *session, scope chat.Scope,
 			return errors.New("unsupported MCP input schema")
 		}
 		name := toolName(server.Name, tool.Name, func(n string) bool { _, taken := s.entries[n]; return taken })
-		s.entries[name] = entry{session: cs, name: tool.Name, schema: resolved, permit: func() bool { return p.Permit == nil || p.Permit(scope, server.Name, tool.Name) }}
+		s.entries[name] = entry{session: cs, server: server.Name, name: tool.Name, schema: resolved, permit: func() bool { return p.Permit == nil || p.Permit(scope, server.Name, tool.Name) }}
 		s.tools = append(s.tools, llm.Tool{Type: "function", Function: llm.ToolFunction{Name: name, Description: server.Name + " / " + tool.Name + ": " + tool.Description, Parameters: schema}})
 		if len(s.tools) > 64 {
 			return errors.New("too many allowed MCP tools")
@@ -218,21 +223,32 @@ func (s *session) Validate(name, args string) error {
 	}
 	return nil
 }
-func (s *session) Call(ctx context.Context, name, args string) (string, error) {
-	ctx, span := otel.Tracer("tgaia").Start(ctx, "mcp.call")
-	defer span.End()
+func (s *session) Call(ctx context.Context, name, args string) (output string, err error) {
+	e := s.entries[name]
+	ctx, span := otel.Tracer("tgaia").Start(ctx, "mcp.call "+name, trace.WithSpanKind(trace.SpanKindClient))
+	span.SetAttributes(attribute.String("mcp.method.name", "tools/call"), attribute.String("gen_ai.tool.name", name), attribute.String("tgaia.mcp.server", e.server), attribute.String("tgaia.mcp.tool", e.name), attribute.Int("tgaia.mcp.args_bytes", len(args)))
+	defer func() {
+		span.SetAttributes(attribute.Int("tgaia.mcp.result_bytes", len(output)))
+		if err != nil {
+			span.SetStatus(codes.Error, "mcp call failed")
+		}
+		span.End()
+	}()
 	if err := s.Validate(name, args); err != nil {
 		return "", err
 	}
-	e := s.entries[name]
 	callCtx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
 	var arguments map[string]any
 	_ = json.Unmarshal([]byte(args), &arguments)
 	result, err := e.session.CallTool(callCtx, &mcp.CallToolParams{Name: e.name, Arguments: arguments})
 	if err != nil {
+		if callCtx.Err() != nil {
+			span.SetAttributes(attribute.Bool("tgaia.mcp.timeout", true))
+		}
 		return "", errors.New("MCP call failed; outcome unknown")
 	}
+	span.SetAttributes(attribute.Bool("tgaia.mcp.is_error", result.IsError))
 	var content []string
 	for _, block := range result.Content {
 		if text, ok := block.(*mcp.TextContent); ok {
@@ -294,6 +310,7 @@ func (t *authenticatedTransport) RoundTrip(r *http.Request) (*http.Response, err
 		return nil, errors.New("MCP cross-origin request rejected")
 	}
 	clone := r.Clone(r.Context())
+	otel.GetTextMapPropagator().Inject(r.Context(), propagation.HeaderCarrier(clone.Header))
 	if t.token.Reveal() != "" {
 		clone.Header.Set("Authorization", "Bearer "+t.token.Reveal())
 	}

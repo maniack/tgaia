@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"sort"
 	"sync"
@@ -16,8 +17,10 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
+	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // JobMetrics is injected into the handler context by Monitor.Handle so that
@@ -60,7 +63,11 @@ type Monitor struct {
 	WorkerRunning atomic.Bool
 	mu            sync.Mutex
 	endpoint      string
+	ratio         float64
 	provider      *sdktrace.TracerProvider
+	llm           *llmMetrics
+	log           atomic.Pointer[slog.Logger]
+	logTail       atomic.Bool
 	jobs          map[string]*measurement
 	kinds         []string
 	claims        claimCounters
@@ -77,7 +84,19 @@ func New(kinds []string) *Monitor {
 	ks := make([]string, len(kinds))
 	copy(ks, kinds)
 	sort.Strings(ks)
-	return &Monitor{jobs: jobs, kinds: ks, settleErrors: map[string]int64{}}
+	return &Monitor{jobs: jobs, kinds: ks, settleErrors: map[string]int64{}, llm: newLLMMetrics()}
+}
+
+// SetLogger sets the logger for per-call LLM records.
+func (m *Monitor) SetLogger(log *slog.Logger) { m.log.Store(log) }
+
+func (m *Monitor) logger() *slog.Logger { return m.log.Load() }
+
+// Options are the hot-reloadable observability settings.
+type Options struct {
+	Endpoint      string  // OTLP/HTTP traces; empty disables export.
+	SampleRatio   float64 // Fraction of root traces (jobs) sampled, 0..1.
+	LogStreamTail bool    // Log the tail of failed model output (user content).
 }
 
 // Kinds returns the job kinds this monitor tracks.
@@ -107,10 +126,15 @@ func (m *Monitor) OnSettleError(op string) {
 // failureClasses bounds the label set; classes outside it count as "other".
 var failureClasses = map[string]bool{"llm_timeout": true, "llm_429": true, "llm_http_5xx": true, "llm_http_4xx": true, "llm_network": true, "llm_truncated": true, "llm_invalid": true, "llm_budget": true, "embedding_timeout": true, "embedding_failed": true, "mcp_timeout": true, "mcp_failed": true, "quota": true, "budget": true, "panic": true, "job_timeout": true, "canceled": true, "lease_lost": true, "handler_error": true}
 
-func (m *Monitor) Configure(ctx context.Context, endpoint string) error {
+func (m *Monitor) Configure(ctx context.Context, opts Options) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.provider != nil && m.endpoint == endpoint {
+	m.logTail.Store(opts.LogStreamTail)
+	// W3C trace context goes out on LLM and MCP requests, so a gateway that
+	// traces into the same backend joins the job's trace.
+	otel.SetTextMapPropagator(propagation.TraceContext{})
+	endpoint, ratio := opts.Endpoint, opts.SampleRatio
+	if m.provider != nil && m.endpoint == endpoint && m.ratio == ratio {
 		return nil
 	}
 	options := []sdktrace.TracerProviderOption{sdktrace.WithResource(resource.NewSchemaless(attribute.String("service.name", "tgaia")))}
@@ -119,13 +143,13 @@ func (m *Monitor) Configure(ctx context.Context, endpoint string) error {
 		if err != nil {
 			return errors.New("OTLP initialization failed")
 		}
-		options = append(options, sdktrace.WithBatcher(exporter), sdktrace.WithSampler(sdktrace.ParentBased(sdktrace.TraceIDRatioBased(0.1))))
+		options = append(options, sdktrace.WithBatcher(exporter), sdktrace.WithSampler(sdktrace.ParentBased(sdktrace.TraceIDRatioBased(ratio))))
 	} else {
 		options = append(options, sdktrace.WithSampler(sdktrace.NeverSample()))
 	}
 	previous := m.provider
 	m.provider = sdktrace.NewTracerProvider(options...)
-	m.endpoint = endpoint
+	m.endpoint, m.ratio = endpoint, ratio
 	otel.SetTracerProvider(m.provider)
 	if previous != nil {
 		// #nosec G118 -- exporter shutdown must outlive the configuration request
@@ -157,6 +181,7 @@ func (m *Monitor) Handle(ctx context.Context, j queue.Job, h queue.Handler) erro
 	meas.inflight.Add(1)
 	ctx, span := otel.Tracer("tgaia/worker").Start(ctx, "job."+j.Kind)
 	defer span.End()
+	span.SetAttributes(attribute.Int64("tgaia.job.id", j.ID), attribute.Int("tgaia.job.attempt", j.Attempt))
 	ctx, jm := WithJobMetrics(ctx)
 	defer func() {
 		meas.inflight.Add(-1)
@@ -182,6 +207,7 @@ func (m *Monitor) Handle(ctx context.Context, j queue.Job, h queue.Handler) erro
 		meas.mu.Unlock()
 		span.SetStatus(codes.Error, "handler failed")
 		span.SetAttributes(attribute.String("failure.class", class), attribute.Bool("failure.terminal", terminal), attribute.String("failure.phase", queue.Phase(err)))
+		span.AddEvent("tgaia.job.failed", trace.WithAttributes(attribute.String("error.type", class), attribute.String("failure.phase", queue.Phase(err)), attribute.String("failure.detail", queue.Detail(err)), attribute.Int("tgaia.job.attempt", j.Attempt), attribute.Int64("tgaia.elapsed_ms", time.Since(start).Milliseconds())))
 	}
 	return err
 }
@@ -249,6 +275,7 @@ func (m *Monitor) Metrics(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	m.writeLLM(w)
 	m.settleMu.Lock()
 	ops := make([]string, 0, len(m.settleErrors))
 	for op := range m.settleErrors {

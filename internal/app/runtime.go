@@ -202,10 +202,14 @@ func (r *runtime) prepareSnapshot(ctx context.Context, values map[string]string,
 	} else if cfg.MockLLM {
 		next.engine.Model = devmode.Model{}
 	} else {
-		next.engine.Model, err = llm.NewWithLimits(cfg.LLMEndpoint, cfg.LLMModel, cfg.LLMKey, cfg)
+		client, err := llm.NewWithLimits(cfg.LLMEndpoint, cfg.LLMModel, cfg.LLMKey, cfg)
 		if err != nil {
 			return nil, err
 		}
+		if r.monitor != nil {
+			client.SetObserver(r.monitor)
+		}
+		next.engine.Model = client
 	}
 	if cfg.Role != "api" && cfg.EmbeddingModel != "" {
 		if old != nil && old.config.EmbeddingModel == cfg.EmbeddingModel && old.config.MockLLM == cfg.MockLLM && old.config.LLMEndpoint == cfg.LLMEndpoint && old.config.LLMKey.Reveal() == cfg.LLMKey.Reveal() && maps.Equal(old.config.Limits, cfg.Limits) {
@@ -425,6 +429,7 @@ func Run(parent context.Context, dbCfg config.Config, base config.App, out io.Wr
 		r.issuer = issuer
 	}
 	r.log = slog.New(slog.NewJSONHandler(out, &slog.HandlerOptions{Level: &r.level}))
+	r.monitor.SetLogger(r.log)
 	r.statusMu.Lock()
 	r.status.StartedAt = time.Now().UTC()
 	r.statusMu.Unlock()
@@ -456,7 +461,7 @@ func Run(parent context.Context, dbCfg config.Config, base config.App, out io.Wr
 	}()
 	publish := func(next *snapshot, settingsChanged bool) error {
 		previous := r.current.Load()
-		if err := r.monitor.Configure(ctx, next.config.OTLPEndpoint); err != nil {
+		if err := r.monitor.Configure(ctx, telemetry.Options{Endpoint: next.config.OTLPEndpoint, SampleRatio: next.config.TraceSampleRatio, LogStreamTail: next.config.LogStreamTail}); err != nil {
 			return err
 		}
 		var stagedApp, stagedObservability, stagedWebhook *httpInstance

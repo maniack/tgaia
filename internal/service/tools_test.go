@@ -3,8 +3,13 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
+
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
 	"github.com/maniack/tgaia/internal/agent"
 	"github.com/maniack/tgaia/internal/chat"
@@ -262,5 +267,83 @@ func TestWorkingNoteNotDeliveredAsAnswer(t *testing.T) {
 	}
 	if f.completes == 0 {
 		t.Error("Model.Complete was never called; working note may have been delivered instead")
+	}
+}
+
+type abortingModel struct{ toolFixture }
+
+func (m *abortingModel) CompleteTools(_ context.Context, in []llm.Message, _ []llm.Tool) (llm.Message, error) {
+	if in[len(in)-1].Role == "tool" {
+		return llm.Message{}, llm.WithPartial(queue.Fail(llm.ClassTimeout, true, errors.New("LLM total timeout")), llm.Partial{AbortCause: "ceiling", ContentBytes: 12, Content: "loop loop lo"})
+	}
+	return m.toolFixture.CompleteTools(context.Background(), in, nil)
+}
+
+func TestAbortedTurnIsRecordedWithoutBreakingReplay(t *testing.T) {
+	e, _, _, scope := engineFixture(t)
+	m := &abortingModel{}
+	e.Tools = &m.toolFixture
+	e.Model = m
+	accept(t, e, scope, 1, "lookup", true)
+	job := take(t, e, "respond")
+	ctx := context.Background()
+	request := []llm.Message{{Role: "system", Content: "test"}, {Role: "user", Content: "lookup"}}
+	_, err := runTools(ctx, e, *job, request)
+	if class, _ := queue.Classify(err); class != llm.ClassTimeout || queue.Phase(err) != "tool_turn:1" {
+		t.Fatalf("class %q phase %q", class, queue.Phase(err))
+	}
+	step, err := e.DB.Agent().ToolStep(ctx, job.ID, fmt.Sprintf("aborted:turn:1:a%d", job.Attempt))
+	if err != nil || !strings.Contains(step.Result, `"status":"aborted"`) || !strings.Contains(step.Result, `"abort_cause":"ceiling"`) || !strings.Contains(step.Result, `"content_tail":"loop loop lo"`) {
+		t.Fatalf("aborted step %+v %v", step, err)
+	}
+	if turn, _ := e.DB.Agent().ToolStep(ctx, job.ID, "turn:1"); turn.Result != "" {
+		t.Fatal("aborted turn was saved as a replayable checkpoint")
+	}
+}
+
+type proseModel struct {
+	toolFixture
+	reasons []string
+}
+
+func (m *proseModel) CompleteTools(ctx context.Context, in []llm.Message, _ []llm.Tool) (llm.Message, error) {
+	m.reasons = append(m.reasons, llm.Reason(ctx))
+	if in[len(in)-1].Role == "user" {
+		return m.toolFixture.CompleteTools(ctx, in, nil)
+	}
+	return llm.Message{Role: "assistant", Content: "the answer in prose"}, nil
+}
+func (m *proseModel) Complete(ctx context.Context, _ []llm.Message) (string, error) {
+	m.reasons = append(m.reasons, llm.Reason(ctx))
+	return "final", nil
+}
+
+func TestDiscardedProseAnswerIsTraced(t *testing.T) {
+	exporter := tracetest.NewInMemoryExporter()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
+	e, _, _, scope := engineFixture(t)
+	m := &proseModel{}
+	e.Tools = &m.toolFixture
+	e.Model = m
+	accept(t, e, scope, 1, "lookup", true)
+	job := take(t, e, "respond")
+	ctx, span := provider.Tracer("test").Start(context.Background(), "job")
+	result, err := runTools(ctx, e, *job, []llm.Message{{Role: "system", Content: "test"}, {Role: "user", Content: "lookup"}})
+	span.End()
+	if err != nil || result.Prose != "final" {
+		t.Fatalf("result %+v err %v", result, err)
+	}
+	if strings.Join(m.reasons, ",") != ",,prose_instead_of_terminal,prose_after_forced" {
+		t.Fatalf("reasons %q", m.reasons)
+	}
+	spans := exporter.GetSpans()
+	found := false
+	for _, s := range spans {
+		for _, ev := range s.Events {
+			found = found || (s.Name == "job" && ev.Name == "tgaia.answer_discarded")
+		}
+	}
+	if !found {
+		t.Fatal("answer_discarded event missing")
 	}
 }

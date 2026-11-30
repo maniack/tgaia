@@ -151,7 +151,7 @@ func (w *Worker) execute(parent context.Context, job Job) {
 			}
 		}
 	}()
-	err := invoke(ctx, w.handlers[job.Kind], job)
+	err := invoke(WithJob(ctx, job), w.handlers[job.Kind], job)
 	if ctx.Err() != nil && err == nil {
 		err = ctx.Err()
 	}
@@ -175,7 +175,14 @@ func (w *Worker) execute(parent context.Context, job Job) {
 	// The bounded class and phase are safe and sufficient for diagnosis.
 	class, terminal := Classify(err)
 	dead := terminal || job.Exhausted()
-	w.log.WarnContext(parent, "queue handler failed", "job_id", job.ID, "kind", job.Kind, "attempt", job.Attempt, "class", class, "phase", Phase(err), "detail", Detail(err), "terminal", terminal, "dead", dead)
+	phase, detail := Phase(err), Detail(err)
+	if phase == "" {
+		phase = "handler"
+	}
+	if detail == "" {
+		detail = fallbackDetail(err)
+	}
+	w.log.WarnContext(parent, "queue handler failed", "job_id", job.ID, "kind", job.Kind, "attempt", job.Attempt, "class", class, "phase", phase, "detail", detail, "terminal", terminal, "dead", dead)
 	if terminal {
 		err = w.store.Fail(settleCtx, job.Receipt, class)
 	} else {
