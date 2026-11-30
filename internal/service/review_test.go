@@ -201,20 +201,6 @@ func TestSystemPromptIsTheBotPromptPlusData(t *testing.T) {
 	}
 }
 
-func TestBoundSummary(t *testing.T) {
-	long := strings.Repeat("Факт один. ", 300) + "\n\nВторой абзац. " + strings.Repeat("ещё ", 200)
-	bounded := boundSummary(long, 1000)
-	if n := len([]rune(bounded)); n > 1000 || n < 500 {
-		t.Fatalf("unexpected bounded length %d", n)
-	}
-	if !strings.HasSuffix(bounded, ".") {
-		t.Fatalf("cut not at a boundary: %q", bounded[len(bounded)-20:])
-	}
-	if boundSummary("short", 1000) != "short" {
-		t.Fatal("short summaries must be unchanged")
-	}
-}
-
 func TestEditWithoutTextChangeIsIgnored(t *testing.T) {
 	e, model, sender, scope := engineFixture(t)
 	ctx := context.Background()

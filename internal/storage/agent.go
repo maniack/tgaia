@@ -292,6 +292,11 @@ func (a *AgentStore) Context(ctx context.Context, s chat.Scope, through int64, l
 	}
 	result.Summary.ThroughID = bgRow.ThroughID
 	result.Summary.Content = bgRow.Content
+	memory, err := memoryEvents(db, s)
+	if err != nil {
+		return result, err
+	}
+	result.Memory = memory
 
 	if result.Summary.ThroughID > 0 {
 		if err := memoryScoped(db.Table("conversation_messages"), s).Select("sent_at").Where("id=?", result.Summary.ThroughID).Scan(&result.Summary.ThroughAt).Error; err != nil {
@@ -322,7 +327,7 @@ func (a *AgentStore) Context(ctx context.Context, s chat.Scope, through int64, l
 	}
 
 	var knowledge struct{ Content string }
-	err := db.Table("shared_knowledge").Where("agent_id=?", s.AgentID).Take(&knowledge).Error
+	err = db.Table("shared_knowledge").Where("agent_id=?", s.AgentID).Take(&knowledge).Error
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return result, errors.New("reading knowledge failed")
 	}
@@ -725,82 +730,6 @@ func (a *AgentStore) SearchFacts(ctx context.Context, scope chat.Scope, query, m
 		result = result[:limit]
 	}
 	return result, nil
-}
-
-// SaveSummary persists a new compaction summary and returns the new
-// compaction_count for this chat (monotonically incremented on each save).
-func (a *AgentStore) SaveSummary(ctx context.Context, job queue.Job, previous, through int64, content string, revision ...int64) (int64, error) {
-	if len(content) == 0 || len(content) > 16000 || through <= previous {
-		return 0, errors.New("invalid summary")
-	}
-	var count int64
-	err := a.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := fence(tx, job); err != nil {
-			return err
-		}
-		if err := scoped(tx.Table("chat_directory"), job.Scope).Update("memory_revision", gorm.Expr("memory_revision")).Error; err != nil {
-			return err
-		}
-		if len(revision) > 0 {
-			current, err := (&AgentStore{db: tx}).MemoryRevision(ctx, job.Scope)
-			if err != nil {
-				return err
-			}
-			if current != revision[0] {
-				return errors.New("memory changed during compaction")
-			}
-		}
-		var existing struct{ ThroughID int64 }
-		err := memoryScoped(tx.Table("memory_episodes"), job.Scope).Where("kind=? AND period_start=0", "background").Take(&existing).Error
-		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-			return errors.New("summary read failed")
-		}
-		if existing.ThroughID >= through {
-			return nil
-		}
-		if existing.ThroughID != previous {
-			return errors.New("summary checkpoint conflict")
-		}
-		if err := tx.Exec(`INSERT INTO memory_episodes (agent_id,bot_id,chat_id,kind,period_start,through_id,content,created_at) VALUES (?,?,?,'background',0,?,?,?) ON CONFLICT (agent_id,bot_id,chat_id,kind,period_start) DO UPDATE SET through_id=excluded.through_id,content=excluded.content`, job.Scope.AgentID, job.Scope.BotID, job.Scope.ChatID, through, content, time.Now().UTC().UnixMilli()).Error; err != nil {
-			return errors.New("saving summary failed")
-		}
-		if err := memoryScoped(tx.Table("memory_episodes"), job.Scope).Where("kind='session' AND through_id<=?", through).Delete(&struct{}{}).Error; err != nil {
-			return errors.New("pruning session episodes failed")
-		}
-		var row struct{ CompactionCount int64 }
-		if err := scoped(tx.Table("chat_directory"), job.Scope).Select("compaction_count").Take(&row).Error; err != nil {
-			return errors.New("reading compaction count failed")
-		}
-		count = row.CompactionCount + 1
-		if err := scoped(tx.Table("chat_directory"), job.Scope).Update("compaction_count", count).Error; err != nil {
-			return errors.New("incrementing compaction count failed")
-		}
-		return nil
-	})
-	return count, err
-}
-// SaveSessionEpisode stores a detailed per-conversation summary (session tier).
-// periodStart is the through_id of the previous episode (or 0 for the first),
-// forming the UNIQUE key that makes saves idempotent across retries.
-func (a *AgentStore) SaveSessionEpisode(ctx context.Context, job queue.Job, periodStart, through int64, content string) error {
-	if len(content) == 0 || len(content) > 16000 || through <= 0 {
-		return errors.New("invalid session episode")
-	}
-	return a.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := fence(tx, job); err != nil {
-			return err
-		}
-		return tx.Exec(`INSERT INTO memory_episodes (agent_id,bot_id,chat_id,kind,period_start,through_id,content,created_at) VALUES (?,?,?,'session',?,?,?,?) ON CONFLICT (agent_id,bot_id,chat_id,kind,period_start) DO UPDATE SET through_id=excluded.through_id,content=excluded.content`, job.Scope.AgentID, job.Scope.BotID, job.Scope.ChatID, periodStart, through, content, time.Now().UTC().UnixMilli()).Error
-	})
-}
-
-// SessionEpisodeCount returns how many session episodes exist for a chat with
-// through_id greater than afterThroughID (i.e. created after the last background
-// compaction). Used to decide when to trigger background compaction.
-func (a *AgentStore) SessionEpisodeCount(ctx context.Context, scope chat.Scope, afterThroughID int64) (int64, error) {
-	var count int64
-	err := memoryScoped(a.db.WithContext(ctx).Table("memory_episodes"), scope).Where("kind=? AND through_id>?", "session", afterThroughID).Count(&count).Error
-	return count, err
 }
 
 func fence(tx *gorm.DB, job queue.Job) error {

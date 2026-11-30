@@ -16,7 +16,7 @@ import (
 func TestMessageReactionsPersistWithoutQueueingResponse(t *testing.T) {
 	for _, driver := range []config.Driver{config.SQLite, config.Postgres} {
 		t.Run(string(driver), func(t *testing.T) {
-			db, _ := databasesAtVersion(t, driver, 42)
+			db, _ := databasesAtVersion(t, driver, 44)
 			ctx := context.Background()
 			scope := chat.Scope{AgentID: "test", BotID: 1, ChatID: 100}
 			if err := db.Agent().Accept(ctx, agent.Incoming{Scope: scope, UpdateID: 1, MessageID: 1, UserID: 7, Name: "Ada", Username: "ada", Title: "Team", ChatType: "supergroup", Text: "hello", SentAt: time.Now(), Respond: false}); err != nil {
@@ -108,7 +108,7 @@ func TestMessageReactionsPersistWithoutQueueingResponse(t *testing.T) {
 func TestConversationBehaviorAndBotSenders(t *testing.T) {
 	for _, driver := range []config.Driver{config.SQLite, config.Postgres} {
 		t.Run(string(driver), func(t *testing.T) {
-			db, _ := databasesAtVersion(t, driver, 42)
+			db, _ := databasesAtVersion(t, driver, 44)
 			ctx := context.Background()
 			first := chat.Scope{AgentID: "test", BotID: 1, ChatID: 100}
 			second := chat.Scope{AgentID: "test", BotID: 1, ChatID: 200}
@@ -203,7 +203,7 @@ func TestConversationBehaviorAndBotSenders(t *testing.T) {
 func TestNoOpEditDoesNotInvalidateInFlightResponse(t *testing.T) {
 	for _, driver := range []config.Driver{config.SQLite, config.Postgres} {
 		t.Run(string(driver), func(t *testing.T) {
-			db, _ := databasesAtVersion(t, driver, 42)
+			db, _ := databasesAtVersion(t, driver, 44)
 			ctx := context.Background()
 			scope := chat.Scope{AgentID: "test", BotID: 1, ChatID: 100, ThreadID: 0}
 			in := agent.Incoming{Scope: scope, UserID: 7, UpdateID: 83574217, MessageID: 46919, Text: "hello", SentAt: time.Now(), Respond: true}
@@ -232,7 +232,7 @@ func TestNoOpEditDoesNotInvalidateInFlightResponse(t *testing.T) {
 func TestTopicMemoryEditsAndScheduling(t *testing.T) {
 	for _, driver := range []config.Driver{config.SQLite, config.Postgres} {
 		t.Run(string(driver), func(t *testing.T) {
-			db, _ := databasesAtVersion(t, driver, 42)
+			db, _ := databasesAtVersion(t, driver, 44)
 			ctx := context.Background()
 			first := chat.Scope{AgentID: "test", BotID: 1, ChatID: 100, ThreadID: 10}
 			second := first
@@ -259,10 +259,10 @@ func TestTopicMemoryEditsAndScheduling(t *testing.T) {
 			if err != nil || job == nil || job.Scope.ThreadID != 10 {
 				t.Fatal("queue lost topic", err)
 			}
-			if _, err := db.Agent().SaveSummary(ctx, *job, 0, c.Messages[1].ID, "old summary", 0); err != nil {
+			if _, err := db.Agent().AppendMemory(ctx, *job, 0, c.Messages[1].ID, []agent.MemoryEvent{{Kind: "note", Content: "old summary"}}, nil, 0); err != nil {
 				t.Fatal(err)
 			}
-			if other, err := db.Agent().Context(ctx, second, 0, 50); err != nil || other.Summary.Content != "old summary" || len(other.Messages) != 0 {
+			if other, err := db.Agent().Context(ctx, second, 0, 50); err != nil || len(other.Memory) != 1 || other.Memory[0].Content != "old summary" || len(other.Messages) != 0 {
 				t.Fatal("summary not shared with the other topic", err)
 			}
 			var episodeCount int64
@@ -279,11 +279,11 @@ func TestTopicMemoryEditsAndScheduling(t *testing.T) {
 			// Memory is the past: editing a message does not invalidate existing
 			// episodes. The edit will appear in the next compaction cycle instead.
 			c, err = db.Agent().Context(ctx, first, 0, 50)
-			if err != nil || c.Summary.Content != "old summary" || len(c.Messages) != 0 {
+			if err != nil || len(c.Memory) != 1 || c.Memory[0].Content != "old summary" || len(c.Messages) != 0 {
 				t.Fatal("edit must not invalidate existing memory", err)
 			}
 			// Stale compaction is still rejected: memory_revision advanced on edit.
-			if _, err := db.Agent().SaveSummary(ctx, *job, 0, 2, "stale", 0); err == nil {
+			if _, err := db.Agent().AppendMemory(ctx, *job, 0, 2, []agent.MemoryEvent{{Kind: "note", Content: "stale"}}, nil, 0); err == nil {
 				t.Fatal("stale compaction committed")
 			}
 			if current, err := db.Agent().ResponseCurrent(ctx, first, 1, 1); err != nil || current {
@@ -296,7 +296,7 @@ func TestTopicMemoryEditsAndScheduling(t *testing.T) {
 				t.Fatal(err)
 			}
 			c, _ = db.Agent().Context(ctx, first, 0, 50)
-			if c.Summary.Content != "old summary" {
+			if len(c.Memory) != 1 || c.Memory[0].Content != "old summary" {
 				t.Fatal("out of order edit corrupted memory")
 			}
 			if err := db.Queue().Complete(ctx, job.Receipt); err != nil {

@@ -17,7 +17,7 @@ import (
 var reviewSeq atomic.Int64
 
 // summaryModel handles both compaction and reviewer calls:
-//   - compaction: responds to memory_save_summary with a plain summary
+//   - compaction: responds to memory_append with one event
 //   - review: responds to review_done with the given operations
 type summaryModel struct {
 	operations string   // JSON array of ReviewOperation for review_done
@@ -30,8 +30,8 @@ func (m *summaryModel) CompleteTools(_ context.Context, in []llm.Message, specs 
 	m.systems = append(m.systems, in[0].Content)
 	m.inputs = append(m.inputs, in[1].Content)
 	for _, spec := range specs {
-		if spec.Function.Name == toolSummary {
-			return call("s", toolSummary, `{"summary":"memory"}`), nil
+		if spec.Function.Name == toolMemoryAppend {
+			return call("s", toolMemoryAppend, `{"events":[{"date":"2026-11-30","text":"memory"}]}`), nil
 		}
 		if spec.Function.Name == toolReviewDone {
 			args, _ := json.Marshal(map[string]any{"operations": json.RawMessage(m.operations)})

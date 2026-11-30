@@ -89,7 +89,7 @@ func (b *builtinTools) specs() []llm.Tool {
 	tools := []llm.Tool{
 		tool(toolTaskList, "List the scheduled and recurring tasks of this chat as stored by the scheduler, with their IDs, next run time and recurrence. Use it whenever the user asks about reminders or tasks; never answer from memory.", empty),
 		tool(toolMemoryList, "List the durable facts remembered about people in this chat, with their source message IDs.", empty),
-		tool(toolMemorySearch, "Search durable remembered facts for content matching a query. Use instead of memory_list when looking for something specific.", `{"type":"object","additionalProperties":false,"properties":{"query":{"type":"string","maxLength":500},"limit":{"type":"integer","minimum":1,"maximum":50}},"required":["query"]}`),
+		tool(toolMemorySearch, "Search this chat's memory for a query: facts users saved (memories) and the chat's long-term memory lines (chat_memory: dated events, day and week summaries, directives and notes, with kind, granularity and date). Use it for anything older than the conversation and memory shown above.", `{"type":"object","additionalProperties":false,"properties":{"query":{"type":"string","maxLength":500},"limit":{"type":"integer","minimum":1,"maximum":50}},"required":["query"]}`),
 		tool(toolMessageList, "List messages sent by this bot in the current chat/topic, with Telegram message IDs, text previews and edit/delete state. Use it before editing or deleting and match the requested text to the preview instead of guessing by recency. Pass after_message_id=0 when locating a target; a nonzero value is an exclusive pagination cursor and omits that message itself.", `{"type":"object","additionalProperties":false,"properties":{"after_message_id":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":50}},"required":["after_message_id","limit"]}`),
 		tool(toolSkillList, "List database-backed Starlark skills for this bot, including their active or failed latest version.", empty),
 		tool(toolSkillRun, "Run an active skill by name with a JSON input string. The skill is sandboxed and may use its scoped virtual filesystem.", `{"type":"object","additionalProperties":false,"properties":{"name":{"type":"string"},"input_json":{"type":"string","maxLength":64000}},"required":["name","input_json"]}`),
@@ -537,7 +537,25 @@ func (b *builtinTools) call(ctx context.Context, key, name, args string) (string
 		for _, m := range facts {
 			views = append(views, memoryView{SourceMessageID: m.SourceMessageID, SavedBy: m.Author(), Mine: m.CreatedBy == b.job.ActorUserID, Content: m.Content})
 		}
-		return toolResult(map[string]any{"memories": views, "query": in.Query}), nil
+		lines, err := store.SearchMemoryLines(ctx, b.job.Scope, in.Query, in.Limit)
+		if err != nil {
+			return "", err
+		}
+		type lineView struct {
+			Kind        string `json:"kind"`
+			Date        string `json:"date,omitempty"`
+			Granularity string `json:"granularity,omitempty"`
+			Content     string `json:"content"`
+		}
+		chatMemory := make([]lineView, 0, len(lines))
+		for _, l := range lines {
+			v := lineView{Kind: l.Kind, Content: l.Content}
+			if l.Kind == agent.MemoryEventKind {
+				v.Date, v.Granularity = l.Date, l.Granularity
+			}
+			chatMemory = append(chatMemory, v)
+		}
+		return toolResult(map[string]any{"memories": views, "chat_memory": chatMemory, "query": in.Query}), nil
 	case toolSkillList:
 		skills, err := store.Skills(ctx, b.job.Scope.AgentID, b.job.Scope.BotID)
 		if err != nil {

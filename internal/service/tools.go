@@ -369,6 +369,11 @@ func (e *Engine) execute(ctx context.Context, t turn, key string, call llm.ToolC
 			deny(reason)
 			return string(msg), false, nil
 		}
+		if replacement, ok := retiredTools[name]; ok {
+			deny("retired")
+			msg, _ := json.Marshal(map[string]any{"is_error": true, "content": fmt.Sprintf("Tool %s no longer exists; use %s.", name, replacement)})
+			return string(msg), false, nil
+		}
 		deny(reason)
 		return deniedTool, false, nil
 	}

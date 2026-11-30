@@ -204,13 +204,9 @@
     <div class="section-head"><div><h2>What the agent remembers</h2><p class="section-lead">These layers are added to the model context in this order.</p></div><div class="controls"><label>Conversation <span class="select"><select id="memory-scope"></select></span></label></div></div>
     <div class="memory-layers">
       <article class="memory-layer summary-layer">
-        <div class="memory-layer-head"><span class="memory-layer-icon"><svg class="icon"><use href="#i-brain"/></svg></span><div><h3>Long-term summary</h3><p>Compressed from older messages. Shared across topics.</p></div><div class="memory-layer-actions"><button id="memory-bg-delete" class="destructive-text quiet" type="button">Delete</button></div></div>
+        <div class="memory-layer-head"><span class="memory-layer-icon"><svg class="icon"><use href="#i-brain"/></svg></span><div><h3>Long-term memory</h3><p>One line per event, directive or note, compacted from older messages. Old events are merged into day and week lines. Shared across topics.</p></div></div>
         <div class="memory-metrics"><span id="memory-checkpoint">No checkpoint yet</span><span id="memory-pending">0 recent messages</span></div>
-        <p id="memory-summary" class="memory-copy">No summary yet. Older messages are summarized automatically.</p>
-      </article>
-      <article class="memory-layer episodes-layer">
-        <div class="memory-layer-head"><span class="memory-layer-icon"><svg class="icon"><use href="#i-clock"/></svg></span><div><h3>Session episodes</h3><p>Recent per-session summaries, newer than the long-term checkpoint.</p></div></div>
-        <div id="memory-episodes" class="memory-facts"><p class="empty">No session episodes yet.</p></div>
+        <div id="memory-lines" class="memory-facts"><p class="empty">No long-term memory yet.</p></div>
       </article>
       <article class="memory-layer facts-layer">
         <div class="memory-layer-head"><span class="memory-layer-icon"><svg class="icon"><use href="#i-book"/></svg></span><div><h3>Remembered facts</h3><p>Saved when a person explicitly asks the bot to remember something.</p></div></div>

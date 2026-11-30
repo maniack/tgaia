@@ -238,9 +238,35 @@ type Episode struct {
 	Content     string `json:"content"`
 }
 
+// MemoryEvent is one line of a chat's long-term memory: a dated event, a
+// directive the bot must follow, or a stable note. Events age from single
+// events into day and week rollups; directives and notes do not age.
+type MemoryEvent struct {
+	ID          int64  `json:"id"`
+	Kind        string `json:"kind"`        // event, directive or note
+	Date        string `json:"date"`        // YYYY-MM-DD; for a week rollup, its first day
+	Granularity string `json:"granularity"` // event, day or week
+	Content     string `json:"content"`
+	ThroughID   int64  `json:"through_id"`
+	CreatedAt   int64  `json:"created_at"`
+}
+
+// Memory kinds and granularities.
+const (
+	MemoryEventKind = "event"
+	MemoryDirective = "directive"
+	MemoryNote      = "note"
+	GrainEvent      = "event"
+	GrainDay        = "day"
+	GrainWeek       = "week"
+)
+
 type Context struct {
-	Summary          Summary
-	Episodes         []Episode // session episodes between background and raw messages, oldest first
+	Summary Summary
+	// Memory holds the chat's long-term memory lines: directives and notes
+	// first, then events in chronological order.
+	Memory           []MemoryEvent
+	Episodes         []Episode // legacy session episodes between background and raw messages, oldest first
 	Knowledge        string
 	ExplicitMemories []ExplicitMemory
 	Reactions        []MessageReaction

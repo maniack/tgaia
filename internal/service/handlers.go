@@ -138,22 +138,18 @@ func (e *Engine) Handlers() map[string]queue.Handler {
 // Use this as the single source of truth wherever a list of kinds is needed
 // (e.g. worker registration) so that adding a new handler here is sufficient.
 func HandlerKinds() []string { return slices.Sorted(maps.Keys((*Engine)(nil).Handlers())) }
+
+// modelContext renders the reply context. budgets are the total context bytes
+// and the long-term memory share of it.
 func modelContext(c agent.Context, budgets ...int) string {
-	budget := 100000
+	budget, memoryBudget := 100000, 24000
 	if len(budgets) > 0 {
 		budget = budgets[0]
 	}
-	episodesSection := ""
-	if len(c.Episodes) > 0 {
-		var sb strings.Builder
-		sb.WriteString("\n## Recent session summaries\n")
-		for _, ep := range c.Episodes {
-			sb.WriteString(ep.Content)
-			sb.WriteString("\n")
-		}
-		episodesSection = sb.String()
+	if len(budgets) > 1 {
+		memoryBudget = budgets[1]
 	}
-	header := "## Shared knowledge\n" + c.Knowledge + "\n## Saved memories of this chat\n" + explicitMemoryContext(c.ExplicitMemories, 16000) + "\n## Reactions to your messages\n" + reactionContext(c.Reactions, 12000) + "\n## Conversation summary\n" + c.Summary.Content + episodesSection + "\n## Conversation\n"
+	header := "## Shared knowledge\n" + c.Knowledge + "\n## Saved memories of this chat\n" + explicitMemoryContext(c.ExplicitMemories, 16000) + "\n## Reactions to your messages\n" + reactionContext(c.Reactions, 12000) + "\n## Long-term memory\n" + memoryContext(c, memoryBudget) + "\n## Conversation\n"
 	lines := []string{}
 	size := len(header)
 	for i := len(c.Messages) - 1; i >= 0; i-- {
@@ -426,7 +422,7 @@ func (e *Engine) Respond(ctx context.Context, job queue.Job) error {
 		// Skipping is for messages the bot merely overhears (group_response=all).
 		// A private message, a mention or a reply to the bot always gets an answer.
 		allowSkip := behavior.AllowSkip && !payload.Addressed && !rewrite
-		input := modelContext(history, e.Config.Limit("reply_context_bytes"))
+		input := modelContext(history, e.Config.Limit("reply_context_bytes"), e.Config.Limit("memory_context_chars"))
 		if profile != nil {
 			input += senderProfileContext(*profile, profileMemories, 16000)
 		}
@@ -788,6 +784,17 @@ func (e *Engine) FailureNotice(ctx context.Context, job queue.Job) error {
 	return err
 }
 func (e *Engine) CompactBackground(ctx context.Context, job queue.Job) error {
+	return e.compact(ctx, job, "compact", true)
+}
+
+// CompactSession absorbs a conversation that went quiet into long-term memory.
+// It is the same append as background compaction, triggered by silence
+// instead of backlog; the next background run continues from its checkpoint.
+func (e *Engine) CompactSession(ctx context.Context, job queue.Job) error {
+	return e.compact(ctx, job, "compact_session", false)
+}
+
+func (e *Engine) compact(ctx context.Context, job queue.Job, phase string, review bool) error {
 	start := time.Now()
 	if err := e.DB.Agent().Check(ctx, job.Scope, 0); err != nil {
 		return err
@@ -797,157 +804,41 @@ func (e *Engine) CompactBackground(ctx context.Context, job queue.Job) error {
 	if err := dec.Decode(&payload); err != nil || payload.ThroughID <= 0 {
 		return errors.New("invalid compaction job")
 	}
-	revision, err := e.DB.Agent().MemoryRevision(ctx, job.Scope)
+	outcome, compactionCount, absorbed, err := e.compactMemory(ctx, job, payload.ThroughID, phase)
 	if err != nil {
 		return err
 	}
-	history, err := e.DB.Agent().Context(ctx, job.Scope, payload.ThroughID, e.Config.Limit("compaction_messages"))
-	if err != nil {
-		return err
-	}
-	if len(history.Messages) == 0 {
+	if absorbed == 0 {
 		return nil
 	}
-	text, through := compactionInput(history, e.Config.Limit("compaction_input_bytes"))
-	if through <= history.Summary.ThroughID {
-		return errors.New("compaction input exceeds budget")
-	}
-	system, err := e.systemPrompt(ctx, job.Scope)
-	if err != nil {
-		return err
-	}
-	noThinking := false
-	corrections, err := e.correctionsContext(ctx, job.Scope, true)
-	if err != nil {
-		return err
-	}
-	compactionEvent := "\n## Event\n{\"type\":\"memory_compaction\"}\n" +
-		"Write the summary in the same language the chat participants use. " +
-		"Record past events with their date (e.g. '2026-11-10: alert fired'), not as current states. " +
-		"Store explicit instructions from users as directives to yourself in imperative form.\n"
-	if e.Config.MemoryRetention > 0 {
-		cutoff := time.Now().Add(-e.Config.MemoryRetention).Format("2006-01-02")
-		compactionEvent += fmt.Sprintf("Memory retention: drop all dated events from the summary that are dated before %s. Keep all directive lines regardless of their age.\n", cutoff)
-	}
-	outcome, err := e.run(ctx, turn{job: job, messages: []llm.Message{{Role: "system", Content: system + e.runtimeContext(job.Scope.BotID)}, {Role: "user", Content: text + corrections + compactionEvent}}, terminal: []llm.Tool{summaryTool(e.Config.Limit("compaction_summary_chars"))}, compaction: true, budget: e.Config.Limit("compaction_output_tokens"), thinking: &noThinking})
-	if err != nil {
-		return queue.WithPhase(err, "compact")
-	}
 	e.recordRunMetrics(ctx, outcome)
-	summary, err := summaryOf(outcome)
-	if err != nil {
-		return queue.WithPhase(err, "compact")
+	if err := e.ageMemory(ctx, job); err != nil {
+		return queue.WithPhase(err, phase+":age")
 	}
-	summary = boundSummary(summary, e.Config.Limit("compaction_summary_chars"))
-	compactionCount, err := e.DB.Agent().SaveSummary(ctx, job, history.Summary.ThroughID, through, summary, revision)
-	if err != nil {
-		return err
-	}
-	reviewEvery := e.Config.Limit("behavior_review_every")
-	if reviewEvery <= 0 {
-		reviewEvery = 3
-	}
-	reviewMinMessages := e.Config.Limit("behavior_review_min_messages")
-	if reviewMinMessages <= 0 {
-		reviewMinMessages = 10
-	}
-	// Only trigger a review when this compaction covered enough messages; tiny
-	// drip-compactions (1–2 messages after a burst) should not each count toward
-	// the review cadence, otherwise a single burst produces dozens of reviews.
-	if compactionCount%int64(reviewEvery) == 0 && len(history.Messages) >= reviewMinMessages {
-		key := fmt.Sprintf("review:%d", compactionCount)
-		payload, _ := json.Marshal(agent.JobPayload{})
-		if _, err := e.DB.Queue().Enqueue(ctx, queue.Input{Scope: job.Scope, Key: key, Kind: "review_behavior", Payload: payload, MaxAttempts: 2}); err != nil {
-			e.log().Warn("failed to enqueue review_behavior", "chat_id", job.Scope.ChatID, slog.String("error", err.Error()))
+	if review {
+		reviewEvery := e.Config.Limit("behavior_review_every")
+		if reviewEvery <= 0 {
+			reviewEvery = 3
+		}
+		reviewMinMessages := e.Config.Limit("behavior_review_min_messages")
+		if reviewMinMessages <= 0 {
+			reviewMinMessages = 10
+		}
+		// Only trigger a review when this compaction covered enough messages; tiny
+		// drip-compactions (1–2 messages after a burst) should not each count toward
+		// the review cadence, otherwise a single burst produces dozens of reviews.
+		if compactionCount%int64(reviewEvery) == 0 && absorbed >= reviewMinMessages {
+			key := fmt.Sprintf("review:%d", compactionCount)
+			payload, _ := json.Marshal(agent.JobPayload{})
+			if _, err := e.DB.Queue().Enqueue(ctx, queue.Input{Scope: job.Scope, Key: key, Kind: "review_behavior", Payload: payload, MaxAttempts: 2}); err != nil {
+				e.log().Warn("failed to enqueue review_behavior", "chat_id", job.Scope.ChatID, slog.String("error", err.Error()))
+			}
 		}
 	}
 	e.log().Info("job finished",
 		"kind", job.Kind, "bot", e.botName(job.Scope.BotID),
 		"chat_id", job.Scope.ChatID, "attempt", job.Attempt,
-		"status", "completed", "terminal", outcome.Name,
-		"rounds", outcome.Rounds, "tool_calls", outcome.ToolCalls, "denied_calls", outcome.DeniedCalls,
-		"duration_ms", time.Since(start).Milliseconds(),
-	)
-	return nil
-}
-
-// CompactSession creates a detailed session episode from the most recent
-// conversation. It runs after a conversation goes quiet (silence-based trigger)
-// and stores a compact but complete summary of that session. Background
-// compaction later merges all session episodes into the cumulative long-term
-// summary, keeping detailed recent memory without flooding the LLM context.
-func (e *Engine) CompactSession(ctx context.Context, job queue.Job) error {
-	start := time.Now()
-	if err := e.DB.Agent().Check(ctx, job.Scope, 0); err != nil {
-		return err
-	}
-	var payload agent.JobPayload
-	if err := json.NewDecoder(bytes.NewReader(job.Payload)).Decode(&payload); err != nil || payload.ThroughID <= 0 {
-		return errors.New("invalid session compaction job")
-	}
-	history, err := e.DB.Agent().Context(ctx, job.Scope, payload.ThroughID, e.Config.Limit("compaction_messages"))
-	if err != nil {
-		return err
-	}
-	if len(history.Messages) == 0 {
-		return nil
-	}
-	// period_start = latest episode through_id before this session (the boundary).
-	periodStart := history.Summary.ThroughID
-	for _, ep := range history.Episodes {
-		if ep.ThroughID > periodStart {
-			periodStart = ep.ThroughID
-		}
-	}
-	var text strings.Builder
-	text.WriteString("## Messages to summarize\n")
-	through := int64(0)
-	budget := e.Config.Limit("compaction_input_bytes")
-	for _, m := range history.Messages {
-		line := promptMessage(m)
-		if text.Len()+len(line) > budget {
-			break
-		}
-		text.WriteString(line)
-		through = m.ID
-	}
-	if through <= 0 {
-		return nil
-	}
-	system, err := e.systemPrompt(ctx, job.Scope)
-	if err != nil {
-		return err
-	}
-	noThinking := false
-	sessionEvent := "\n## Event\n{\"type\":\"session_compaction\"}\n" +
-		"Write a concise but complete summary of these messages. " +
-		"Include all significant events, decisions, and information exchanged. " +
-		"Write in the same language the participants use. " +
-		"Record past events with their date (e.g. '2026-11-10: topic discussed').\n"
-	outcome, err := e.run(ctx, turn{
-		job:        job,
-		messages:   []llm.Message{{Role: "system", Content: system + e.runtimeContext(job.Scope.BotID)}, {Role: "user", Content: text.String() + sessionEvent}},
-		terminal:   []llm.Tool{summaryTool(e.Config.Limit("compaction_session_chars"))},
-		compaction: true,
-		budget:     e.Config.Limit("compaction_output_tokens"),
-		thinking:   &noThinking,
-	})
-	if err != nil {
-		return queue.WithPhase(err, "compact_session")
-	}
-	e.recordRunMetrics(ctx, outcome)
-	summary, err := summaryOf(outcome)
-	if err != nil {
-		return queue.WithPhase(err, "compact_session")
-	}
-	summary = boundSummary(summary, e.Config.Limit("compaction_session_chars"))
-	if err := e.DB.Agent().SaveSessionEpisode(ctx, job, periodStart, through, summary); err != nil {
-		return err
-	}
-	e.log().Info("job finished",
-		"kind", job.Kind, "bot", e.botName(job.Scope.BotID),
-		"chat_id", job.Scope.ChatID, "attempt", job.Attempt,
-		"status", "completed", "terminal", outcome.Name,
+		"status", "completed", "terminal", outcome.Name, "messages", absorbed,
 		"rounds", outcome.Rounds, "tool_calls", outcome.ToolCalls, "denied_calls", outcome.DeniedCalls,
 		"duration_ms", time.Since(start).Milliseconds(),
 	)
@@ -976,8 +867,8 @@ func (e *Engine) ReviewBehavior(ctx context.Context, job queue.Job) error {
 		return err
 	}
 	var userContent strings.Builder
-	userContent.WriteString("## Conversation summary\n")
-	userContent.WriteString(history.Summary.Content)
+	userContent.WriteString("## Long-term memory\n")
+	userContent.WriteString(memoryContext(history, e.Config.Limit("memory_context_chars")))
 	userContent.WriteString("\n\n## Recent messages\n")
 	for _, m := range history.Messages {
 		userContent.WriteString(promptMessage(m))
@@ -1014,55 +905,6 @@ func (e *Engine) ReviewBehavior(ctx context.Context, job queue.Job) error {
 		"duration_ms", time.Since(start).Milliseconds(),
 	)
 	return nil
-}
-
-// boundSummary enforces the memory size the prompt asks for but models do not
-// reliably honor. It cuts at a paragraph or line boundary so sections stay whole.
-func boundSummary(summary string, limit int) string {
-	runes := []rune(strings.TrimSpace(summary))
-	if limit <= 0 || len(runes) <= limit {
-		return string(runes)
-	}
-	cut := string(runes[:limit])
-	for _, sep := range []string{"\n\n", "\n", ". "} {
-		if i := strings.LastIndex(cut, sep); i > limit/2 {
-			cut = cut[:i+len(strings.TrimRight(sep, " "))]
-			break
-		}
-	}
-	return strings.TrimSpace(cut)
-}
-
-func compactionInput(c agent.Context, budgets ...int) (string, int64) {
-	budget := 90000
-	if len(budgets) > 0 {
-		budget = budgets[0]
-	}
-	var text strings.Builder
-	text.WriteString("## Current memory\n" + c.Summary.Content)
-	through := c.Summary.ThroughID
-	// Include session episodes between the background summary and the raw messages.
-	if len(c.Episodes) > 0 {
-		text.WriteString("\n## Session summaries\n")
-		for _, ep := range c.Episodes {
-			entry := ep.Content + "\n---\n"
-			if text.Len()+len(entry) > budget {
-				break
-			}
-			text.WriteString(entry)
-			through = ep.ThroughID
-		}
-	}
-	text.WriteString("\n## Reactions to your messages\n" + reactionContext(c.Reactions, 12000) + "## New messages\n")
-	for _, m := range c.Messages {
-		line := promptMessage(m)
-		if text.Len()+len(line) > budget {
-			break
-		}
-		text.WriteString(line)
-		through = m.ID
-	}
-	return text.String(), through
 }
 
 func (e *Engine) MessageAction(ctx context.Context, job queue.Job) error {

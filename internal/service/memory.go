@@ -17,16 +17,12 @@ import (
 // Terminal tools of the background runs. Compaction and image description are
 // ordinary runs of the bot with its own prompt; only the event and the
 // terminal tool differ.
-const (
-	toolSummary  = "memory_save_summary"
-	toolDescribe = "image_describe"
-)
+const toolDescribe = "image_describe"
 
-func summaryTool(limit int) llm.Tool {
-	params := fmt.Sprintf(`{"type":"object","additionalProperties":false,"properties":{
-"summary":{"type":"string","maxLength":%d,"description":"Updated long-term memory of this chat. Copy every dated event line from ## Current memory into this summary unchanged, then append new events from ## New messages. Never drop existing dated entries — historical record must be cumulative and logically merged if possible. Write in the same language the chat participants use. Record events with their date (e.g. '2026-11-10: alert fired'), not as current states ('alert is active'). Explicit memory instructions from users must be stored as directives to yourself in imperative form ('Reply only in Russian'), not as descriptions of the user ('user wants Russian')."}},
-"required":["summary"]}`, limit)
-	return llm.Tool{Type: "function", Function: llm.ToolFunction{Name: toolSummary, Description: "Save the updated long-term memory of this chat and end the turn.", Parameters: json.RawMessage(params)}}
+// retiredTools maps tool names the model may still remember from an older
+// release to what replaces them, so a stray call gets a useful denial.
+var retiredTools = map[string]string{
+	"memory_save_summary": "memory_append (during memory compaction only)",
 }
 
 var describeTool = llm.Tool{Type: "function", Function: llm.ToolFunction{Name: toolDescribe,
@@ -58,22 +54,6 @@ func reviewOf(r turnResult) ([]agent.ReviewOperation, error) {
 		return nil, errors.New("reviewer returned invalid arguments")
 	}
 	return args.Operations, nil
-}
-
-func summaryOf(r turnResult) (string, error) {
-	if r.Name != toolSummary {
-		if text := strings.TrimSpace(r.Prose); text != "" {
-			return text, nil
-		}
-		return "", errors.New("model returned no summary")
-	}
-	var args struct {
-		Summary string `json:"summary"`
-	}
-	if json.Unmarshal([]byte(r.Arguments), &args) != nil || strings.TrimSpace(args.Summary) == "" {
-		return "", errors.New("model returned invalid compaction arguments")
-	}
-	return args.Summary, nil
 }
 
 func describedText(r turnResult) string {

@@ -31,6 +31,10 @@ var limitSpecs = map[string]limitSpec{
 	"media_messages":          {"4", 1, 20, false},
 	"llm_calls_per_chat_hour": {"0", 0, 100000, false}, "compaction_calls_per_chat_hour": {"0", 0, 100000, false}, "active_tasks_per_user": {"5", 0, 10000, false}, "task_min_interval_group": {"300", 0, 86400, false},
 	"vfs_namespace_bytes": {"1048576", 4096, 104857600, false},
+	// Long-term memory: one line per event, aged into day and week rollups.
+	"memory_event_chars": {"500", 100, 4000, false}, "memory_context_chars": {"24000", 2000, 200000, false},
+	"memory_recent_events": {"40", 0, 500, false}, "memory_detail_days": {"7", 1, 365, false},
+	"memory_day_days": {"30", 2, 3650, false}, "memory_rollups_per_job": {"4", 0, 50, false},
 }
 
 func (c App) Limit(name string) int {

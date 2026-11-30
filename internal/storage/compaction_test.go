@@ -14,7 +14,7 @@ import (
 
 // Compaction runs per batch and never twice for one chat at the same time.
 func TestCompactionBatchingAndScopeDedup(t *testing.T) {
-	db, _ := databasesAtVersion(t, config.SQLite, 42)
+	db, _ := databasesAtVersion(t, config.SQLite, 44)
 	ctx := context.Background()
 	scope := chat.Scope{AgentID: "test", BotID: 1, ChatID: 100}
 	add := func(id int64, age time.Duration) {
@@ -59,7 +59,7 @@ func TestCompactionBatchingAndScopeDedup(t *testing.T) {
 	if err != nil || job == nil {
 		t.Fatal("compact job not claimable", err)
 	}
-	if _, err := db.Agent().SaveSummary(ctx, *job, 0, 3, "memory through 3", 0); err != nil {
+	if _, err := db.Agent().AppendMemory(ctx, *job, 0, 3, []agent.MemoryEvent{{Kind: "note", Content: "memory through 3"}}, nil, 0); err != nil {
 		t.Fatal(err)
 	}
 	memory, err := db.Agent().Context(ctx, scope, 0, 50)
@@ -77,7 +77,7 @@ func TestCompactionBatchingAndScopeDedup(t *testing.T) {
 	}
 	// Fresh messages are not eligible, but too many unsummarized ones force a
 	// compaction of whatever has already aged out.
-	db2, _ := databasesAtVersion(t, config.SQLite, 42)
+	db2, _ := databasesAtVersion(t, config.SQLite, 44)
 	fresh := func(id int64, age time.Duration) {
 		t.Helper()
 		if err := db2.Agent().Accept(ctx, agent.Incoming{Scope: scope, UserID: 7, UpdateID: id, MessageID: id, Text: "m", SentAt: time.Now().Add(-age)}); err != nil {
@@ -98,7 +98,7 @@ func TestCompactionBatchingAndScopeDedup(t *testing.T) {
 	}
 	// Default policy keeps the historical per-message behaviour for callers that
 	// pass none (tests), so existing expectations hold.
-	db3, _ := databasesAtVersion(t, config.SQLite, 42)
+	db3, _ := databasesAtVersion(t, config.SQLite, 44)
 	if err := db3.Agent().Accept(ctx, agent.Incoming{Scope: scope, UserID: 7, UpdateID: 1, MessageID: 1, Text: "m", SentAt: time.Now().Add(-2 * time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +115,7 @@ func TestCompactionBatchingAndScopeDedup(t *testing.T) {
 // the time window, Tick must still enqueue one compaction that covers all but
 // the last MinMessages messages (count-based through_id, not time-based).
 func TestForcedCompactionUsesCountBasedThroughID(t *testing.T) {
-	db, _ := databasesAtVersion(t, config.SQLite, 42)
+	db, _ := databasesAtVersion(t, config.SQLite, 44)
 	ctx := context.Background()
 	scope := chat.Scope{AgentID: "test", BotID: 1, ChatID: 100}
 	for id := int64(1); id <= 8; id++ {
@@ -145,7 +145,7 @@ func TestForcedCompactionUsesCountBasedThroughID(t *testing.T) {
 // Tick must not enqueue a second run for a recurring task while the previous
 // run is still pending or leased (coalesce/skip-if-behind).
 func TestTickCoalescesRecurringTask(t *testing.T) {
-	db, _ := databasesAtVersion(t, config.SQLite, 42)
+	db, _ := databasesAtVersion(t, config.SQLite, 44)
 	ctx := context.Background()
 	scope := chat.Scope{AgentID: "test", BotID: 1, ChatID: 100}
 	if err := db.Agent().Accept(ctx, agent.Incoming{Scope: scope, UserID: 7, UpdateID: 1, MessageID: 1, Text: "hi", SentAt: time.Now()}); err != nil {
@@ -181,7 +181,7 @@ func TestTickCoalescesRecurringTask(t *testing.T) {
 // CancelTaskJobs moves pending task runs to dead/cancelled and does not touch
 // runs that are already leased or completed.
 func TestCancelTaskJobs(t *testing.T) {
-	db, _ := databasesAtVersion(t, config.SQLite, 42)
+	db, _ := databasesAtVersion(t, config.SQLite, 44)
 	ctx := context.Background()
 	scope := chat.Scope{AgentID: "test", BotID: 1, ChatID: 100}
 	if err := db.Agent().Accept(ctx, agent.Incoming{Scope: scope, UserID: 7, UpdateID: 1, MessageID: 1, Text: "hi", SentAt: time.Now()}); err != nil {
@@ -217,89 +217,123 @@ func TestCancelTaskJobs(t *testing.T) {
 	}
 }
 
-// TestSessionEpisodes verifies that session episodes are stored, returned by
-// Context, and used as the history floor so raw messages load after them.
-func TestSessionEpisodes(t *testing.T) {
-	db, _ := databasesAtVersion(t, config.SQLite, 42)
+// TestMemoryLines covers appending lines with a checkpoint, retries,
+// removal of obsolete directives, rollups and the conversion of a legacy
+// summary and session episode.
+func TestMemoryLines(t *testing.T) {
+	for _, driver := range []config.Driver{config.SQLite, config.Postgres} {
+		t.Run(string(driver), func(t *testing.T) { testMemoryLines(t, driver) })
+	}
+}
+
+func testMemoryLines(t *testing.T, driver config.Driver) {
+	db, _ := databasesAtVersion(t, driver, 44)
 	ctx := context.Background()
 	scope := chat.Scope{AgentID: "test", BotID: 1, ChatID: 100}
-	add := func(id int64) {
-		t.Helper()
+	for id := int64(1); id <= 6; id++ {
 		if err := db.Agent().Accept(ctx, agent.Incoming{Scope: scope, UserID: 7, UpdateID: id, MessageID: id, Text: "msg", SentAt: time.Now().Add(-2 * time.Hour)}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	// Add 5 messages.
-	for id := int64(1); id <= 5; id++ {
-		add(id)
-	}
-
-	// Save a background summary covering messages 1-3.
-	bgJob, err := db.Queue().Claim(ctx, []string{"compact"}, time.Minute)
-	if err != nil || bgJob == nil {
-		// No compact job queued yet; create one inline.
-		payload, _ := json.Marshal(agent.JobPayload{ThroughID: 3})
-		if _, err := db.Queue().Enqueue(ctx, queue.Input{Scope: scope, Key: "compact:test", Kind: "compact", Payload: payload, MaxAttempts: 1}); err != nil {
+	claim := func(key string) queue.Job {
+		t.Helper()
+		payload, _ := json.Marshal(agent.JobPayload{ThroughID: 6})
+		if _, err := db.Queue().Enqueue(ctx, queue.Input{Scope: scope, Key: key, Kind: "compact", Payload: payload, MaxAttempts: 2}); err != nil {
 			t.Fatal(err)
 		}
-		bgJob, err = db.Queue().Claim(ctx, []string{"compact"}, time.Minute)
-		if err != nil || bgJob == nil {
+		job, err := db.Queue().Claim(ctx, []string{"compact"}, time.Minute)
+		if err != nil || job == nil {
 			t.Fatal("could not claim compact job", err)
 		}
+		return *job
 	}
-	if _, err := db.Agent().SaveSummary(ctx, *bgJob, 0, 3, "background: messages 1-3", 0); err != nil {
-		t.Fatal(err)
-	}
-	_ = db.Queue().Complete(ctx, bgJob.Receipt)
 
-	// Save a session episode covering messages 4-5 (period_start = 3, the background through_id).
-	sessionPayload, _ := json.Marshal(agent.JobPayload{ThroughID: 5})
-	if _, err := db.Queue().Enqueue(ctx, queue.Input{Scope: scope, Key: "compact_session:test", Kind: "compact_session", Payload: sessionPayload, MaxAttempts: 1}); err != nil {
+	// A legacy summary and session episode exist from an older release.
+	if err := db.orm.Exec("INSERT INTO memory_episodes (agent_id,bot_id,chat_id,kind,period_start,through_id,content,created_at) VALUES ('test',1,100,'background',0,2,?,0)", "## Указания\n- Отвечай по-русски.\n## Хронология\n2026-11-04..2026-11-10: неделя миграции\n2026-11-20: алерт").Error; err != nil {
 		t.Fatal(err)
 	}
-	sessionJob, err := db.Queue().Claim(ctx, []string{"compact_session"}, time.Minute)
-	if err != nil || sessionJob == nil {
-		t.Fatal("could not claim compact_session job", err)
-	}
-	if err := db.Agent().SaveSessionEpisode(ctx, *sessionJob, 3, 5, "session: messages 4-5"); err != nil {
+	if err := db.orm.Exec("INSERT INTO memory_episodes (agent_id,bot_id,chat_id,kind,period_start,through_id,content,created_at) VALUES ('test',1,100,'session',2,3,'2026-11-25: сессия',0)").Error; err != nil {
 		t.Fatal(err)
 	}
-	_ = db.Queue().Complete(ctx, sessionJob.Receipt)
-
-	// Context should return the background summary and the session episode.
+	if n, err := db.Agent().ConvertLegacyMemory(ctx); err != nil || n != 1 {
+		t.Fatalf("converted %d, %v", n, err)
+	}
+	if n, err := db.Agent().ConvertLegacyMemory(ctx); err != nil || n != 0 {
+		t.Fatalf("second conversion %d, %v", n, err)
+	}
 	c, err := db.Agent().Context(ctx, scope, 0, 50)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Summary.ThroughID != 3 || c.Summary.Content != "background: messages 1-3" {
-		t.Fatalf("wrong background summary: %+v", c.Summary)
+	if c.Summary.ThroughID != 3 || c.Summary.Content != "" || len(c.Episodes) != 0 {
+		t.Fatalf("legacy not absorbed: %+v %+v", c.Summary, c.Episodes)
 	}
-	if len(c.Episodes) != 1 || c.Episodes[0].ThroughID != 5 || c.Episodes[0].Content != "session: messages 4-5" {
-		t.Fatalf("wrong session episodes: %+v", c.Episodes)
+	if len(c.Memory) != 4 || c.Memory[0].Kind != "directive" || c.Memory[1].Granularity != "week" || c.Memory[3].Content != "сессия" {
+		t.Fatalf("converted lines: %+v", c.Memory)
 	}
-	// No raw messages should be loaded (all 5 are covered by background + session).
-	if len(c.Messages) != 0 {
-		t.Fatalf("expected no raw messages after episodes, got %d", len(c.Messages))
-	}
-	// PendingCount counts messages after background (3), so messages 4+5 = 2.
-	if c.Summary.PendingCount != 2 {
-		t.Fatalf("expected PendingCount=2, got %d", c.Summary.PendingCount)
-	}
+	directive := c.Memory[0].ID
 
-	// SessionEpisodeCount after background through_id should be 1.
-	count, err := db.Agent().SessionEpisodeCount(ctx, scope, 3)
+	job := claim("compact:a")
+	lines := []agent.MemoryEvent{
+		{Kind: "event", Date: "2026-11-30", Granularity: "event", Content: "обсудили трейсинг"},
+		{Kind: "directive", Content: "Отвечай кратко."},
+	}
+	if _, err := db.Agent().AppendMemory(ctx, job, 0, 6, lines, nil); err == nil {
+		t.Fatal("append from a stale checkpoint accepted")
+	}
+	count, err := db.Agent().AppendMemory(ctx, job, 3, 6, lines, []int64{directive})
 	if err != nil || count != 1 {
-		t.Fatalf("SessionEpisodeCount: got %d, err %v", count, err)
+		t.Fatalf("append: %d %v", count, err)
 	}
-
-	// Add a 6th message: it should appear as the only raw message.
-	add(6)
-	c2, err := db.Agent().Context(ctx, scope, 0, 50)
-	if err != nil {
+	// A retry of the same job changes nothing.
+	if _, err := db.Agent().AppendMemory(ctx, job, 3, 6, lines, []int64{directive}); err != nil {
 		t.Fatal(err)
 	}
-	if len(c2.Messages) != 1 || c2.Messages[0].MessageID != 6 {
-		t.Fatalf("expected only message 6 as raw, got %+v", c2.Messages)
+	c, _ = db.Agent().Context(ctx, scope, 0, 50)
+	if c.Summary.ThroughID != 6 || len(c.Memory) != 5 || c.Memory[0].Content != "Отвечай кратко." || len(c.Messages) != 0 {
+		t.Fatalf("after append: %+v / %d messages", c.Memory, len(c.Messages))
+	}
+	if _, err := db.Agent().AppendMemory(ctx, job, 6, 7, []agent.MemoryEvent{{Kind: "event", Date: "bad", Content: "x"}}, nil); err == nil {
+		t.Fatal("invalid date accepted")
+	}
+
+	// Roll the two November events up into a week; the retry is idempotent.
+	var ids []int64
+	for _, l := range c.Memory {
+		if l.Kind == "event" && (l.Date == "2026-11-25" || l.Date == "2026-11-30") {
+			ids = append(ids, l.ID)
+		}
+	}
+	rollup := agent.MemoryEvent{Date: "2026-11-24", Granularity: "week", Content: "неделя: сессия и трейсинг"}
+	if err := db.Agent().RollupMemory(ctx, job, ids, rollup); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Agent().RollupMemory(ctx, job, ids, rollup); err != nil {
+		t.Fatal(err)
+	}
+	c, _ = db.Agent().Context(ctx, scope, 0, 50)
+	weeks := 0
+	for _, l := range c.Memory {
+		if l.Granularity == "week" {
+			weeks++
+		}
+	}
+	if len(c.Memory) != 4 || weeks != 2 {
+		t.Fatalf("after rollup: %+v", c.Memory)
+	}
+	// Retention drops old events but keeps directives.
+	if n, err := db.Agent().PruneMemory(ctx, scope, "2026-11-15"); err != nil || n != 1 {
+		t.Fatalf("pruned %d, %v", n, err)
+	}
+	found, err := db.Agent().SearchMemoryLines(ctx, scope, "трейсинг", 10)
+	if err != nil || len(found) != 1 || found[0].Granularity != "week" {
+		t.Fatalf("search: %+v %v", found, err)
+	}
+	if err := db.Agent().AdminUpdateMemoryLine(ctx, scope, found[0].ID, "правка", "2026-11-23"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Agent().AdminDeleteMemoryLine(ctx, scope, found[0].ID); err != nil {
+		t.Fatal(err)
 	}
 }
 

@@ -97,7 +97,8 @@ capabilities, approved behaviour corrections, chat context and an `Event` JSON s
 the bot may use; it never adds instructions. Every turn is a function call
 (`tool_choice: required`) and a run ends with a terminal tool: `reply(text)` or `skip()`
 (only for messages not addressed to the bot when the chat allows silence),
-`memory_save_summary(summary, corrections)` or `image_describe(text)`. Mechanics, not
+`memory_append(events, directives, notes, remove)` (memory compaction),
+`memory_rollup(text)` (memory aging) or `image_describe(text)`. Mechanics, not
 prompts, keep the loop bounded: after the round/call budget, two rounds in which nothing
 executed or an unknown tool outcome only terminal tools are offered; a turn cut off by the
 token limit is retried without thinking; plain text instead of a call is retried once with
@@ -299,7 +300,7 @@ Reference: [GitHub container publication guide](https://docs.github.com/en/actio
 
 ## Telegram media, topics and sender identity
 
-Forum topics share one history, one memory summary and one set of explicit memories per
+Forum topics share one history, one long-term memory and one set of explicit memories per
 chat (migration 018 collapses earlier per-topic summaries, keeping the most advanced one);
 outgoing replies and scheduled tasks still retain their topic. Chat blocks cover all topics. Edits update stored content and
 invalidate affected summaries. Hidden authors/channel principals get reply-only access
@@ -323,14 +324,17 @@ Use the Web UI scope selector for shared policy/identity defaults and API/worker
 | Workers | `worker_concurrency` (4), `worker_poll` (1s), `worker_lease` (30s), `worker_heartbeat` (10s), `worker_timeout` (12m; must exceed `tool_timeout` + `llm_timeout`), `worker_shutdown` (15s), `retry_base` (1s), `retry_max` (1m) |
 | LLM | `llm_concurrency` (4), `llm_timeout` (5m, total ceiling per streamed call), `llm_first_token_timeout` (2m, silence before the first chunk), `llm_idle_timeout` (45s, silence between chunks), `embedding_timeout` (30s), `llm_input_bytes` (128000), `llm_output_tokens` (2048) |
 | Reply context | `reply_messages` (30), `reply_context_bytes` (100000) |
-| Compaction | `compaction_messages` (100), `compaction_input_bytes` (90000), `compaction_output_tokens` (2048), `compaction_min_messages` (10; a chat is compacted once this many messages left the window, or earlier when more than `reply_messages` are unsummarized), `compaction_summary_chars` (6000, hard cap applied in code) |
+| Compaction | `compaction_messages` (100), `compaction_input_bytes` (90000), `compaction_output_tokens` (2048), `compaction_min_messages` (10; a chat is compacted once this many messages left the window, or earlier when more than `reply_messages` are unsummarized). `compaction_summary_chars` and `compaction_session_chars` are accepted but no longer used. |
+| Long-term memory | `memory_event_chars` (500, per line), `memory_context_chars` (24000, memory share of the reply context), `memory_recent_events` (40, events shown to compaction to avoid duplicates), `memory_detail_days` (7, events younger than this stay single), `memory_day_days` (30, older days merge into weeks), `memory_rollups_per_job` (4, model rollups per compaction) |
 | Tools | `tool_timeout` (5m total phase), `tool_rounds` (4), `tool_calls` (8), `tool_output_tokens` (4096 per tool turn), `tool_context_bytes` (118000), `mcp_call_timeout` (20s), `mcp_result_bytes` (16000) |
 | Telegram/media | `telegram_timeout` (35s, minimum 31s for long polling), `image_bytes` (8388608), `document_bytes` (262144), `media_messages` (4) |
 | Shared DB quotas | `llm_calls_per_chat_hour`, `compaction_calls_per_chat_hour`, `active_tasks_per_user` (all 0 = disabled) |
 
 Hourly quotas use database time and fixed UTC-hour windows, scoped by agent/bot/parent chat across topics and replicas. Response quota counts actual final, tool-planning and vision call attempts; compaction has a separate quota. A reserved call is charged even if the provider fails. Cached results consume no new quota. Exhaustion prevents provider calls and surfaces as a failed job through the normal retry policy; it does not promise a response or deferred execution. Active-task quotas count the user's tasks across the agent and apply to creation/reactivation through the bot and admin UI.
 
-`memory.window` is the age threshold for compaction, not a fixed grouping interval; `memory.interval` controls scheduler scans. Each batch extends the previous summary with the oldest eligible unsummarized messages, bounded by count and input bytes. If a single message cannot fit, the job fails rather than silently losing its content: raise the configured budget. Protocol/storage safety ceilings (message/result sizes, maximum supported input, Telegram chunk size) remain enforced even when operational settings increase.
+`memory.window` is the age threshold for compaction, not a fixed grouping interval; `memory.interval` controls scheduler scans.
+
+Long-term memory is a list of lines per chat (`memory_events`): dated **events**, **directives** (instructions from users about the bot's behaviour) and **notes** (stable facts). Compaction only appends: each batch of the oldest unsummarized messages, bounded by count and input bytes, yields new lines through `memory_append`, dated by the messages' `sent_at` (a date outside the batch is clamped into it); existing lines are never rewritten, so a cut-off answer cannot lose recent memory. An answer cut off by the token limit is retried with half the messages. Aging then merges events older than `memory_detail_days` into one line per day and lines older than `memory_day_days` into one line per week (a single line is just relabelled); events past `memory.retention` are deleted, directives and notes never age. The reply context takes all directives and notes and then events newest first until `memory_context_chars`, so overflow drops the oldest. Users' own saved facts (`memory_save`) stay separate and are shown to compaction so it does not copy them. Summaries from earlier releases are cut into lines at startup (by `## Directives`/`## Facts`/`## Timeline` sections and `YYYY-MM-DD:` / `YYYY-MM-DD..YYYY-MM-DD:` lines). If a single message cannot fit, the job fails rather than silently losing its content: raise the configured budget. Protocol/storage safety ceilings (message/result sizes, maximum supported input, Telegram chunk size) remain enforced even when operational settings increase.
 
 ## License
 

@@ -74,7 +74,7 @@ func TestImageDescriptionFeedsReplyContextAndCompaction(t *testing.T) {
 	c := agent.Context{Messages: []agent.Message{{ID: 9, MessageID: 44, UserID: 7, Role: "user", Text: "Что на фото?", MediaText: "Красный велосипед у кирпичной стены."}}}
 	for name, text := range map[string]string{
 		"reply":      modelContext(c),
-		"compaction": func() string { text, _ := compactionInput(c); return text }(),
+		"compaction": func() string { text, _, _, _, _ := memoryInput(c, 100, 40, 90000); return text }(),
 	} {
 		if !strings.Contains(text, "Красный велосипед у кирпичной стены.") {
 			t.Fatalf("image description missing from %s input: %s", name, text)
@@ -89,7 +89,7 @@ func TestModelContextTreatsReactionsAsPassiveFeedback(t *testing.T) {
 	c := agent.Context{Reactions: []agent.MessageReaction{{MessageID: 44, ActorType: "user", ActorID: 7, ActorName: "Ada", ActorUsername: "ada", Type: "emoji", Value: "👍", Count: 1, MessageText: "The deployment is complete."}}}
 	for name, text := range map[string]string{
 		"reply":      modelContext(c),
-		"compaction": func() string { text, _ := compactionInput(c); return text }(),
+		"compaction": func() string { text, _, _, _, _ := memoryInput(c, 100, 40, 90000); return text }(),
 	} {
 		for _, want := range []string{"bot_message_id=44", "Ada @ada", "👍", "The deployment is complete."} {
 			if !strings.Contains(text, want) {

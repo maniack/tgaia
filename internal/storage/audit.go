@@ -72,6 +72,9 @@ func (d *Database) AuditState(ctx context.Context, path string, body map[string]
 	case "/api/memory":
 		query = "SELECT agent_id,bot_id,chat_id,source_message_id,created_by,content,created_at FROM memory_episodes WHERE kind='fact' AND agent_id=? AND bot_id=? AND chat_id=? AND source_message_id=?"
 		args = []any{body["agent_id"], body["bot_id"], body["chat_id"], body["source_message_id"]}
+	case "/api/memory/line":
+		query = "SELECT id,agent_id,bot_id,chat_id,kind,event_date,granularity,content,through_id FROM memory_events WHERE agent_id=? AND bot_id=? AND chat_id=? AND id=?"
+		args = []any{body["agent_id"], body["bot_id"], body["chat_id"], body["id"]}
 	case "/api/resolve-outcome":
 		query = "SELECT id,job_id,target,action,subject,reason,created_at FROM outcome_resolutions WHERE job_id=? AND target=?"
 		args = []any{body["job_id"], body["target"]}

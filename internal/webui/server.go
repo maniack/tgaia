@@ -152,6 +152,8 @@ func (s *Server) Handler() http.Handler {
 		r.Delete("/api/memory", s.mutation((*Server).deleteMemory))
 		r.Patch("/api/memory", s.mutation((*Server).updateMemory))
 		r.Delete("/api/memory/episode", s.mutation((*Server).deleteEpisode))
+		r.Patch("/api/memory/line", s.mutation((*Server).updateMemoryLine))
+		r.Delete("/api/memory/line", s.mutation((*Server).deleteMemoryLine))
 		r.Post("/api/chat-block", s.mutation((*Server).chatBlock))
 		r.Post("/api/user-block", s.mutation((*Server).userBlock))
 		r.Post("/api/user-role", s.mutation((*Server).userRole))
@@ -478,6 +480,32 @@ func (s *Server) updateMemory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result(w, s.DB.Agent().AdminUpdateFact(r.Context(), chat.Scope{AgentID: in.AgentID, BotID: in.BotID, ChatID: in.ChatID}, in.SourceMessageID, in.Content))
+}
+
+// memoryLineRequest addresses one line of a chat's long-term memory.
+type memoryLineRequest struct {
+	AgentID string `json:"agent_id"`
+	BotID   int64  `json:"bot_id"`
+	ChatID  int64  `json:"chat_id"`
+	ID      int64  `json:"id"`
+	Content string `json:"content"`
+	Date    string `json:"date"`
+}
+
+func (s *Server) updateMemoryLine(w http.ResponseWriter, r *http.Request) {
+	var in memoryLineRequest
+	if !read(w, r, &in) {
+		return
+	}
+	result(w, s.DB.Agent().AdminUpdateMemoryLine(r.Context(), chat.Scope{AgentID: in.AgentID, BotID: in.BotID, ChatID: in.ChatID}, in.ID, in.Content, in.Date))
+}
+
+func (s *Server) deleteMemoryLine(w http.ResponseWriter, r *http.Request) {
+	var in memoryLineRequest
+	if !read(w, r, &in) {
+		return
+	}
+	result(w, s.DB.Agent().AdminDeleteMemoryLine(r.Context(), chat.Scope{AgentID: in.AgentID, BotID: in.BotID, ChatID: in.ChatID}, in.ID))
 }
 
 func (s *Server) deleteEpisode(w http.ResponseWriter, r *http.Request) {

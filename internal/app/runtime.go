@@ -554,6 +554,13 @@ func Run(parent context.Context, dbCfg config.Config, base config.App, out io.Wr
 			workers.stop()
 			workers = nil
 		} else if workers == nil {
+			// Summaries from releases before line-based memory are cut into
+			// lines once; the conversion is idempotent and safe on every start.
+			if n, err := db.Agent().ConvertLegacyMemory(ctx); err != nil {
+				r.log.Warn("converting legacy memory failed", "converted_chats", n, slog.String("error", err.Error()))
+			} else if n > 0 {
+				r.log.Info("converted legacy memory", "chats", n)
+			}
 			worker, err := queue.NewWorker(db.Queue(), r.handlers(), next.config.WorkerOptions(), r.log)
 			if err != nil {
 				return err

@@ -38,8 +38,10 @@ func (m *testModel) CompleteTools(_ context.Context, in []llm.Message, specs []l
 		switch spec.Function.Name {
 		case toolReply:
 			return terminalCall(m.reply), nil
-		case toolSummary:
-			return call("final", toolSummary, `{"summary":`+quote(m.reply)+`,"corrections":[]}`), nil
+		case toolMemoryAppend:
+			return call("final", toolMemoryAppend, `{"events":[],"notes":[`+quote(m.reply)+`]}`), nil
+		case toolMemoryRollup:
+			return call("final", toolMemoryRollup, `{"text":`+quote(m.reply)+`}`), nil
 		case toolDescribe:
 			return call("final", toolDescribe, `{"text":`+quote(m.reply)+`}`), nil
 		}
@@ -160,7 +162,7 @@ func TestResponsePersistenceAndIsolation(t *testing.T) {
 	other := scope
 	other.BotID = 2
 	c, err := e.DB.Agent().Context(ctx, other, 0, 30)
-	if err != nil || len(c.Messages) != 0 || c.Summary.Content != "" {
+	if err != nil || len(c.Messages) != 0 || len(c.Memory) != 0 {
 		t.Fatal("another bot saw memory")
 	}
 }
@@ -298,12 +300,12 @@ func TestCompactionContinuesAfterInputLimit(t *testing.T) {
 	if err := e.CompactBackground(ctx, *job); err != nil {
 		t.Fatal(err)
 	}
-	// Compaction is cumulative: the bot receives its current memory and the
-	// new messages as data, with its own prompt and no added instructions.
+	// Compaction appends: the bot receives its current memory (directives and
+	// notes with IDs) and the dated new messages as data, with its own prompt.
 	if model.input[0].Content != "You are a personal assistant."+e.runtimeContext(scope.BotID) && !strings.HasPrefix(model.input[0].Content, "You are a personal assistant.\n\n## Runtime") {
 		t.Fatalf("compaction does not use the bot prompt: %q", model.input[0].Content)
 	}
-	if !strings.Contains(model.input[1].Content, "## Current memory\ncompact memory\n## Reactions to your messages\n") ||
+	if !strings.Contains(model.input[1].Content, "## Current memory\n### Notes\n- [#1] compact memory\n") ||
 		!strings.Contains(model.input[1].Content, "## New messages\n") || !strings.Contains(model.input[1].Content, `{"type":"memory_compaction"}`) {
 		t.Fatalf("previous summary not supplied to the compaction model: %s", model.input[1].Content)
 	}
@@ -354,7 +356,7 @@ func TestEditedMessageDoesNotInvalidateMemory(t *testing.T) {
 		t.Fatal(err)
 	}
 	c, err := e.DB.Agent().Context(ctx, scope, 0, 200)
-	if err != nil || c.Summary.Content != "old summary" {
+	if err != nil || len(c.Memory) != 1 || c.Memory[0].Content != "old summary" {
 		t.Fatal("edit must not invalidate existing memory", err)
 	}
 	revAfter, _ := e.DB.Agent().MemoryRevision(ctx, scope)
