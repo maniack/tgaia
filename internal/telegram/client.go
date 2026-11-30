@@ -87,18 +87,15 @@ type File struct {
 	MIME     string `json:"mime_type"`
 	Name     string `json:"file_name"`
 }
-
 type Location struct {
 	Latitude  float64 `json:"latitude"`
 	Longitude float64 `json:"longitude"`
 }
-
 type Contact struct {
 	PhoneNumber string `json:"phone_number"`
 	FirstName   string `json:"first_name"`
 	LastName    string `json:"last_name"`
 }
-
 type Message struct {
 	ThreadID       int64       `json:"message_thread_id"`
 	IsTopicMessage bool        `json:"is_topic_message"`
@@ -219,12 +216,6 @@ func Incoming(update Update, agentID string, botID int64, username string) (agen
 		text = m.Caption
 		entities = m.CaptionEntities
 	}
-	if m.Location != nil {
-		text = fmt.Sprintf("Location: %f, %f", m.Location.Latitude, m.Location.Longitude)
-	}
-	if m.Contact != nil {
-		text = fmt.Sprintf("Contact: %s %s (%s)", m.Contact.FirstName, m.Contact.LastName, m.Contact.PhoneNumber)
-	}
 	threadID := int64(0)
 	if m.Chat.IsForum && m.IsTopicMessage {
 		threadID = m.ThreadID
@@ -273,6 +264,12 @@ func Incoming(update Update, agentID string, botID int64, username string) (agen
 	}
 	if m.Video != nil {
 		add(*m.Video, "video")
+	}
+	if input.Text == "" && m.Location != nil {
+		input.Text = fmt.Sprintf("Location: %f, %f", m.Location.Latitude, m.Location.Longitude)
+	}
+	if input.Text == "" && m.Contact != nil {
+		input.Text = fmt.Sprintf("Contact: %s %s (%s)", m.Contact.FirstName, m.Contact.LastName, m.Contact.PhoneNumber)
 	}
 	if input.Text == "" && len(input.Attachments) > 0 {
 		input.Text = "[Attachment: " + input.Attachments[0].Kind + "]"
