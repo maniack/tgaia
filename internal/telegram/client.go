@@ -87,6 +87,18 @@ type File struct {
 	MIME     string `json:"mime_type"`
 	Name     string `json:"file_name"`
 }
+
+type Location struct {
+	Latitude  float64 `json:"latitude"`
+	Longitude float64 `json:"longitude"`
+}
+
+type Contact struct {
+	PhoneNumber string `json:"phone_number"`
+	FirstName   string `json:"first_name"`
+	LastName    string `json:"last_name"`
+}
+
 type Message struct {
 	ThreadID       int64       `json:"message_thread_id"`
 	IsTopicMessage bool        `json:"is_topic_message"`
@@ -97,6 +109,8 @@ type Message struct {
 	Voice          *File       `json:"voice"`
 	Audio          *File       `json:"audio"`
 	Video          *File       `json:"video"`
+	Location       *Location   `json:"location"`
+	Contact        *Contact    `json:"contact"`
 	ID             int64       `json:"message_id"`
 	Date           int64       `json:"date"`
 	From           *User       `json:"from"`
@@ -204,6 +218,12 @@ func Incoming(update Update, agentID string, botID int64, username string) (agen
 	if text == "" {
 		text = m.Caption
 		entities = m.CaptionEntities
+	}
+	if m.Location != nil {
+		text = fmt.Sprintf("Location: %f, %f", m.Location.Latitude, m.Location.Longitude)
+	}
+	if m.Contact != nil {
+		text = fmt.Sprintf("Contact: %s %s (%s)", m.Contact.FirstName, m.Contact.LastName, m.Contact.PhoneNumber)
 	}
 	threadID := int64(0)
 	if m.Chat.IsForum && m.IsTopicMessage {
