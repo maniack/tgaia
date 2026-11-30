@@ -3,6 +3,7 @@ package telemetry
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"net/http/httptest"
 	"strings"
@@ -68,5 +69,22 @@ func TestLLMLabelsAreBounded(t *testing.T) {
 	}
 	if finishLabel("weird") != "other" || finishLabel("") != "none" || outcomeLabel("nope") != "other" {
 		t.Fatal("finish/outcome label")
+	}
+}
+
+func TestOTelErrorsCountedAndRateLimited(t *testing.T) {
+	m := New([]string{"respond"})
+	var out bytes.Buffer
+	m.SetLogger(slog.New(slog.NewJSONHandler(&out, nil)))
+	for i := 0; i < 3; i++ {
+		m.otelError(errors.New("traces export: 401 Unauthorized"))
+	}
+	if n := strings.Count(out.String(), "opentelemetry error"); n != 1 {
+		t.Fatalf("logged %d times: %s", n, out.String())
+	}
+	w := httptest.NewRecorder()
+	m.Metrics(w, httptest.NewRequest("GET", "/metrics", nil))
+	if !strings.Contains(w.Body.String(), "tgaia_otel_errors_total 3\n") {
+		t.Fatal(w.Body.String())
 	}
 }

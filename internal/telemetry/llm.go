@@ -151,7 +151,7 @@ func (m *Monitor) ObserveLLM(ctx context.Context, call llm.Call) {
 	if log == nil {
 		return
 	}
-	attrs := []any{"step", call.Step, "reason", call.Reason, "model", call.Model, "messages", call.Messages, "input_bytes", call.InputBytes,
+	attrs := []any{"step", call.Step, "reason", call.Reason, "model", call.Model, "response_id", call.ResponseID, "messages", call.Messages, "input_bytes", call.InputBytes,
 		"offered_tools", strings.Join(call.OfferedTools, ","), "tool_choice", call.ToolChoice, "thinking", call.Thinking, "json_schema", call.Schema, "max_tokens", call.MaxTokens,
 		"prompt_tokens", call.PromptTokens, "completion_tokens", call.CompletionTokens, "reasoning_tokens", call.ReasoningTokens, "usage", call.Usage,
 		"finish_reason", call.FinishReason, "tool_calls", strings.Join(call.ToolCalls, ","), "content_bytes", call.ContentBytes, "reasoning_bytes", call.ReasoningBytes, "chunks", call.Chunks,

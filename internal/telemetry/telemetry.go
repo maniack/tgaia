@@ -68,6 +68,9 @@ type Monitor struct {
 	llm           *llmMetrics
 	log           atomic.Pointer[slog.Logger]
 	logTail       atomic.Bool
+	otelErrors    atomic.Int64
+	otelLogged    atomic.Int64 // Unix seconds of the last logged OTel error.
+	handlerOnce   sync.Once
 	jobs          map[string]*measurement
 	kinds         []string
 	claims        claimCounters
@@ -130,6 +133,7 @@ func (m *Monitor) Configure(ctx context.Context, opts Options) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.logTail.Store(opts.LogStreamTail)
+	m.handlerOnce.Do(func() { otel.SetErrorHandler(otel.ErrorHandlerFunc(m.otelError)) })
 	// W3C trace context goes out on LLM and MCP requests, so a gateway that
 	// traces into the same backend joins the job's trace.
 	otel.SetTextMapPropagator(propagation.TraceContext{})
@@ -162,6 +166,22 @@ func (m *Monitor) Configure(ctx context.Context, opts Options) error {
 	}
 	return nil
 }
+
+// otelError counts SDK errors (export failures, dropped spans) and logs at
+// most one per minute; without it a broken exporter looks like "no traces".
+func (m *Monitor) otelError(err error) {
+	m.otelErrors.Add(1)
+	now := time.Now().Unix()
+	last := m.otelLogged.Load()
+	if now-last < 60 || !m.otelLogged.CompareAndSwap(last, now) {
+		return
+	}
+	if log := m.logger(); log != nil && err != nil {
+		// SDK errors carry endpoints and HTTP statuses, never span content.
+		log.Warn("opentelemetry error", "error", err.Error(), "errors_total", m.otelErrors.Load())
+	}
+}
+
 func (m *Monitor) Close() {
 	m.mu.Lock()
 	p := m.provider
@@ -276,6 +296,8 @@ func (m *Monitor) Metrics(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	m.writeLLM(w)
+	fmt.Fprintln(w, "# TYPE tgaia_otel_errors_total counter")
+	fmt.Fprintf(w, "tgaia_otel_errors_total %d\n", m.otelErrors.Load())
 	m.settleMu.Lock()
 	ops := make([]string, 0, len(m.settleErrors))
 	for op := range m.settleErrors {

@@ -21,6 +21,8 @@ type Call struct {
 	Step             string // Caller-assigned label, e.g. "turn:2" or "fallback_complete".
 	Reason           string // Why the caller repeated or replaced a turn; "" for a first try.
 	Model            string
+	ResponseID       string // Provider response id (chatcmpl-…), for correlation with the gateway and server.
+	ResponseModel    string
 	Messages         int
 	InputBytes       int
 	OfferedTools     []string
@@ -144,6 +146,7 @@ func (c *Client) observe(ctx context.Context, span trace.Span, call *Call, p *pr
 	call.FinishReason = p.finish
 	call.ContentBytes, call.ReasoningBytes = p.content.Len(), p.reasoning.Len()
 	call.ToolCalls = p.calls
+	call.ResponseID, call.ResponseModel = p.id, p.model
 	if p.usage != nil {
 		call.Usage = true
 		call.PromptTokens, call.CompletionTokens = p.usage.PromptTokens, p.usage.CompletionTokens
@@ -223,6 +226,12 @@ func (c *Client) annotate(ctx context.Context, span trace.Span, call *Call) {
 		attribute.Int("tgaia.chunks", call.Chunks),
 		attribute.Int64("tgaia.ttft_ms", call.TTFT.Milliseconds()),
 		attribute.String("tgaia.outcome", call.Outcome),
+	}
+	if call.ResponseID != "" {
+		attrs = append(attrs, attribute.String("gen_ai.response.id", call.ResponseID))
+	}
+	if call.ResponseModel != "" {
+		attrs = append(attrs, attribute.String("gen_ai.response.model", call.ResponseModel))
 	}
 	if call.FinishReason != "" {
 		attrs = append(attrs, attribute.StringSlice("gen_ai.response.finish_reasons", []string{call.FinishReason}))

@@ -50,7 +50,7 @@ func TestObserverReceivesUsageAndSpanAttributes(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		traceparent = r.Header.Get("traceparent")
 		sse(w,
-			`{"choices":[{"delta":{"role":"assistant","reasoning_content":"hmm"}}]}`,
+			`{"id":"chatcmpl-abc123","model":"gemma","choices":[{"delta":{"role":"assistant","reasoning_content":"hmm"}}]}`,
 			`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"reply","arguments":"{}"}}]}}]}`,
 			`{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`,
 			`{"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":7,"completion_tokens_details":{"reasoning_tokens":3}}}`,
@@ -91,7 +91,7 @@ func TestObserverReceivesUsageAndSpanAttributes(t *testing.T) {
 			t.Fatal("prompt leaked into span")
 		}
 	}
-	for key, want := range map[string]string{"gen_ai.usage.output_tokens": "7", "gen_ai.usage.input_tokens": "100", "tgaia.step": "turn:1", "tgaia.job.id": "42", "gen_ai.response.finish_reasons": `["tool_calls"]`} {
+	for key, want := range map[string]string{"gen_ai.usage.output_tokens": "7", "gen_ai.usage.input_tokens": "100", "tgaia.step": "turn:1", "tgaia.job.id": "42", "gen_ai.response.finish_reasons": `["tool_calls"]`, "gen_ai.response.id": "chatcmpl-abc123", "gen_ai.response.model": "gemma"} {
 		if attrs[key] != want {
 			t.Fatalf("%s = %q, want %q (all: %v)", key, attrs[key], want, attrs)
 		}

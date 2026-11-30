@@ -297,6 +297,9 @@ func (c *Client) chat(ctx context.Context, messages []Message, schema json.RawMe
 // only, never free text that might echo the prompt.
 var errorToken = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,64}$`)
 
+// responseID bounds the provider response id kept for correlation.
+var responseID = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,128}$`)
+
 // rejection extracts the HTTP status and the OpenAI-style error type and code
 // from a 4xx body, e.g. "400 invalid_request_error/context_length_exceeded".
 // The message field is deliberately ignored.
@@ -344,6 +347,16 @@ type progress struct {
 	finish             string
 	calls              []string
 	usage              *rawUsage
+	id, model          string // Provider response id and model, from the first chunk that has them.
+}
+
+func (p *progress) identify(id, model string) {
+	if p.id == "" && responseID.MatchString(id) {
+		p.id = id
+	}
+	if p.model == "" && len(model) <= 256 {
+		p.model = model
+	}
 }
 
 func (p *progress) token() {
@@ -404,6 +417,8 @@ func readJSON(r io.Reader, prog *progress) (assembled, error) {
 			FinishReason string     `json:"finish_reason"`
 		} `json:"choices"`
 		Usage *rawUsage `json:"usage"`
+		ID    string    `json:"id"`
+		Model string    `json:"model"`
 	}
 	if err := json.Unmarshal(data, &body); err != nil || len(body.Choices) != 1 {
 		return assembled{}, transient(ClassInvalid, "incomplete model response")
@@ -411,6 +426,7 @@ func readJSON(r io.Reader, prog *progress) (assembled, error) {
 	prog.chunks = 1
 	prog.token()
 	prog.usage = body.Usage
+	prog.identify(body.ID, body.Model)
 	choice := body.Choices[0]
 	out := assembled{role: choice.Message.Role, reasoning: choice.Message.reasoning(), finish: choice.FinishReason}
 	if choice.Message.Content != nil {
@@ -459,12 +475,15 @@ func readStream(r *bufio.Reader, alive func(), prog *progress) (assembled, error
 						FinishReason *string    `json:"finish_reason"`
 					} `json:"choices"`
 					Usage *rawUsage       `json:"usage"`
+					ID    string          `json:"id"`
+					Model string          `json:"model"`
 					Error json.RawMessage `json:"error"`
 				}
 				if json.Unmarshal(payload, &chunk) != nil {
 					return assembled{}, transient(ClassInvalid, "invalid LLM stream chunk")
 				}
 				prog.chunks++
+				prog.identify(chunk.ID, chunk.Model)
 				if chunk.Usage != nil {
 					prog.usage = chunk.Usage
 				}
