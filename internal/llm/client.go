@@ -290,7 +290,20 @@ func (c *Client) chat(ctx context.Context, messages []Message, schema json.RawMe
 		}
 		return Message{}, err
 	}
+	if limitReached(p.usage, call.MaxTokens) && result.finish != "length" {
+		// Some tool parsers close a cut-off call and report "tool_calls" or
+		// "stop": the arguments are valid JSON but end mid-sentence. Hitting
+		// the token limit exactly is the only reliable signal.
+		call.LimitReached = true
+		result.finish = "length"
+	}
 	return c.validate(result, tools)
+}
+
+// limitReached reports whether the provider's usage shows that generation
+// used the whole output budget.
+func limitReached(u *rawUsage, maxTokens int) bool {
+	return u != nil && maxTokens > 0 && u.CompletionTokens >= maxTokens
 }
 
 // errorToken bounds what a rejection may contribute to logs: identifiers

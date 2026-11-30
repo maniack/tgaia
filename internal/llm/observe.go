@@ -35,15 +35,19 @@ type Call struct {
 	ReasoningTokens  int
 	Usage            bool // The provider reported usage.
 	FinishReason     string
-	ToolCalls        []string // Names only.
-	ContentBytes     int
-	ReasoningBytes   int
-	Chunks           int
-	Duration         time.Duration
-	TTFT             time.Duration // Zero when no token arrived.
-	Outcome          string        // "ok" or the failure class.
-	AbortCause       string        // "ceiling", "idle", "first_token", "ctx" or "".
-	Tail             string        // Last TailRunes of content (or reasoning when content is empty).
+	// LimitReached is set when usage shows the whole output budget was used
+	// while the provider reported another finish reason; the call is then
+	// treated as truncated.
+	LimitReached   bool
+	ToolCalls      []string // Names only.
+	ContentBytes   int
+	ReasoningBytes int
+	Chunks         int
+	Duration       time.Duration
+	TTFT           time.Duration // Zero when no token arrived.
+	Outcome        string        // "ok" or the failure class.
+	AbortCause     string        // "ceiling", "idle", "first_token", "ctx" or "".
+	Tail           string        // Last TailRunes of content (or reasoning when content is empty).
 }
 
 // TailRunes bounds the model output kept for diagnosis of an aborted call.
@@ -226,6 +230,7 @@ func (c *Client) annotate(ctx context.Context, span trace.Span, call *Call) {
 		attribute.Int("tgaia.chunks", call.Chunks),
 		attribute.Int64("tgaia.ttft_ms", call.TTFT.Milliseconds()),
 		attribute.String("tgaia.outcome", call.Outcome),
+		attribute.Bool("tgaia.limit_reached", call.LimitReached),
 	}
 	if call.ResponseID != "" {
 		attrs = append(attrs, attribute.String("gen_ai.response.id", call.ResponseID))

@@ -154,12 +154,16 @@ func (m *Monitor) ObserveLLM(ctx context.Context, call llm.Call) {
 	attrs := []any{"step", call.Step, "reason", call.Reason, "model", call.Model, "response_id", call.ResponseID, "messages", call.Messages, "input_bytes", call.InputBytes,
 		"offered_tools", strings.Join(call.OfferedTools, ","), "tool_choice", call.ToolChoice, "thinking", call.Thinking, "json_schema", call.Schema, "max_tokens", call.MaxTokens,
 		"prompt_tokens", call.PromptTokens, "completion_tokens", call.CompletionTokens, "reasoning_tokens", call.ReasoningTokens, "usage", call.Usage,
-		"finish_reason", call.FinishReason, "tool_calls", strings.Join(call.ToolCalls, ","), "content_bytes", call.ContentBytes, "reasoning_bytes", call.ReasoningBytes, "chunks", call.Chunks,
+		"finish_reason", call.FinishReason, "limit_reached", call.LimitReached, "tool_calls", strings.Join(call.ToolCalls, ","), "content_bytes", call.ContentBytes, "reasoning_bytes", call.ReasoningBytes, "chunks", call.Chunks,
 		"duration_ms", call.Duration.Milliseconds(), "ttft_ms", call.TTFT.Milliseconds(), "outcome", call.Outcome}
 	if job, ok := queue.JobFrom(ctx); ok {
 		attrs = append([]any{"job_id", job.ID, "attempt", job.Attempt, "kind", job.Kind}, attrs...)
 	}
 	level := slog.LevelInfo
+	if !call.Usage && call.Outcome == "ok" {
+		// Without usage a cut-off tool call cannot be told from a complete one.
+		level = slog.LevelWarn
+	}
 	if call.Outcome != "ok" {
 		level = slog.LevelWarn
 		attrs = append(attrs, "abort_cause", call.AbortCause)

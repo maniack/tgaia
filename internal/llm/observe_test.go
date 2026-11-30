@@ -162,3 +162,42 @@ func TestParentCancellationIsAbortCauseCtx(t *testing.T) {
 		t.Fatalf("detail %q calls %+v", queue.Detail(err), rec.calls)
 	}
 }
+
+func TestExhaustedBudgetIsTruncationWhateverTheFinishReason(t *testing.T) {
+	for _, finish := range []string{"tool_calls", "stop"} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			sse(w,
+				`{"choices":[{"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"save","arguments":"{\"summary\":\"История Рима — на берегах Тибра\"}"}}]}}]}`,
+				`{"choices":[{"delta":{},"finish_reason":"`+finish+`"}]}`,
+				`{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":40}}`,
+			)
+		}))
+		client, err := New(server.URL, "m", config.NewSecret(""))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := &recorder{}
+		client.SetObserver(rec)
+		_, err = client.CompleteTools(WithOutputBudget(context.Background(), 40), []Message{{Role: "user", Content: "x"}}, []Tool{{Type: "function", Function: ToolFunction{Name: "save"}}})
+		server.Close()
+		if class, terminal := queue.Classify(err); class != ClassTruncated || !terminal {
+			t.Fatalf("%s: class %q terminal %v", finish, class, terminal)
+		}
+		if len(rec.calls) != 1 || !rec.calls[0].LimitReached || rec.calls[0].FinishReason != finish {
+			t.Fatalf("%s: call %+v", finish, rec.calls)
+		}
+	}
+	// One token under the budget is a complete call.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sse(w,
+			`{"choices":[{"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"save","arguments":"{}"}}]}}]}`,
+			`{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`,
+			`{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":39}}`,
+		)
+	}))
+	defer server.Close()
+	client, _ := New(server.URL, "m", config.NewSecret(""))
+	if _, err := client.CompleteTools(WithOutputBudget(context.Background(), 40), []Message{{Role: "user", Content: "x"}}, []Tool{{Type: "function", Function: ToolFunction{Name: "save"}}}); err != nil {
+		t.Fatal(err)
+	}
+}
