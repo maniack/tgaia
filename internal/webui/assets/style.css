@@ -739,3 +739,36 @@ dialog.nav-sheet::backdrop { background: rgba(0,0,0,.32); }
   .settings-group .card { background: transparent; box-shadow: none; }
   footer { display: none; }
 }
+
+/* Shared workspace navigation and touch-friendly narrow layouts. */
+#section-nav { flex-wrap: wrap; margin-bottom: 20px; }
+.row-actions { white-space: normal; }
+.row-actions button { margin: 3px; }
+dialog.nav-sheet .sheet-head { display: flex; align-items: center; justify-content: space-between; padding: 16px; border-bottom: .5px solid var(--separator); }
+@media (max-width: 820px) {
+  #section-nav { overflow: visible; gap: 4px; }
+  #section-nav button { flex: 1 1 auto; min-height: 44px; }
+  button, .action-menu-popover button { min-height: 44px; }
+  input:not([type=checkbox]), select, textarea { font-size: 16px; }
+  input:not([type=checkbox]), select { min-height: 44px; max-width: 100%; }
+  .action-menu > summary, .message > .action-menu > summary { width: 44px; height: 44px; }
+  body.chat-open .back-button { min-width: 44px; width: 44px; }
+  .toolbar .tools #refresh { width: 44px; }
+  .section-head, .controls, .form-group, .setting { min-width: 0; }
+  .section-head label { max-width: 100%; }
+  .section-head select { width: 100%; }
+}
+@media (max-width: 700px) {
+  tbody td { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  tbody tr:has(td > .action-menu) { padding-right: 14px; }
+  tbody td:has(> .action-menu) { position: static; display: flex; justify-content: flex-end; width: 100%; padding-top: 8px; }
+  tbody td.row-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  tbody td.row-actions button { margin: 0; }
+  tbody td[data-label=""]::before, tbody td.row-actions::before, tbody td:has(> .action-menu)::before { display: none; }
+}
+
+@media (max-width: 700px) {
+  .form-group .row:has(> .select) { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .form-group .row > .select { width: 100%; }
+  .form-group .row > .select select { width: 100%; }
+}

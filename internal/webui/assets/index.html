@@ -32,16 +32,14 @@
 <aside class="sidebar">
   <a class="brand" href="/"><span class="brand-mark"><svg class="icon"><use href="#i-bubble"/></svg></span><span><span class="brand-name">tgaia</span><span class="brand-sub">Agent workspace</span></span></a>
   <nav class="primary" aria-label="Workspace">
-    <button data-tab="conversations" class="selected"><svg class="icon"><use href="#i-bubble"/></svg><span data-short="Chats">Conversations</span></button>
-    <button data-tab="tasks"><svg class="icon"><use href="#i-clock"/></svg><span data-short="Tasks">Scheduled tasks</span></button>
-    <button data-tab="people"><svg class="icon"><use href="#i-people"/></svg><span data-short="People">People &amp; access</span></button>
-    <button data-tab="knowledge"><svg class="icon"><use href="#i-brain"/></svg><span data-short="Memory">Memory</span></button>
-    <button data-tab="behaviour" class="desktop-extra"><svg class="icon"><use href="#i-check"/></svg><span data-short="Rules">Behaviour</span><span id="behaviour-badge" class="nav-badge" hidden></span></button>
-    <button data-tab="skills" class="desktop-extra"><svg class="icon"><use href="#i-code"/></svg><span data-short="Skills">Skills &amp; files</span></button>
-    <button data-tab="status" class="desktop-extra"><svg class="icon"><use href="#i-status"/></svg><span data-short="Status">Status</span></button>
-    <button data-tab="outgoing" class="desktop-extra"><svg class="icon"><use href="#i-wrench"/></svg><span data-short="Operations">Operations</span></button>
-    <button data-tab="settings" class="desktop-extra"><svg class="icon"><use href="#i-sliders"/></svg><span data-short="Settings">Settings</span></button>
-    <button id="more-nav" class="mobile-more" type="button"><svg class="icon"><use href="#i-sliders"/></svg><span data-short="More">More</span></button>
+    <button data-tab="status" aria-label="Overview"><svg class="icon"><use href="#i-status"/></svg><span data-short="Overview">Overview</span></button>
+    <button data-tab="conversations" aria-label="Conversations"><svg class="icon"><use href="#i-bubble"/></svg><span data-short="Chats">Conversations</span></button>
+    <button data-tab="tasks" aria-label="Scheduled tasks"><svg class="icon"><use href="#i-clock"/></svg><span data-short="Tasks">Scheduled tasks</span></button>
+    <button data-tab="instructions" aria-label="Agent context"><svg class="icon"><use href="#i-brain"/></svg><span data-short="Context">Agent context</span></button>
+    <button data-tab="people" aria-label="Users & access" class="desktop-extra"><svg class="icon"><use href="#i-people"/></svg><span data-short="Access">Users &amp; access</span></button>
+    <button data-tab="mcp" aria-label="Tools & files" class="desktop-extra"><svg class="icon"><use href="#i-plug"/></svg><span data-short="Tools">Tools &amp; files</span></button>
+    <button data-tab="settings" aria-label="System" class="desktop-extra"><svg class="icon"><use href="#i-sliders"/></svg><span data-short="System">System</span></button>
+    <button id="more-nav" class="mobile-more" type="button" aria-label="More sections"><svg class="icon"><use href="#i-sliders"/></svg><span data-short="More">More</span></button>
   </nav>
   <div class="sidebar-foot">
     <div id="mode" class="mode" aria-label="Runtime mode"><span class="pill">Connecting…</span></div>
@@ -51,7 +49,7 @@
 
 <main>
 <header class="toolbar">
-  <div class="titles"><h1 id="heading">Conversations</h1><p id="subtitle">Choose a bot and chat to inspect its own context.</p></div>
+  <div class="titles"><h1 id="heading">Overview</h1><p id="subtitle">Choose a bot and chat to inspect its own context.</p></div>
   <div class="tools"><span id="runtime-status" role="status" aria-live="polite">Checking runtime settings…</span><button id="refresh" class="quiet" title="Refresh (R)"><svg class="icon"><use href="#i-refresh"/></svg>Refresh</button></div>
 </header>
 <div id="system-alert" class="system-alert" role="alert" hidden>
@@ -62,6 +60,7 @@
 <div id="notice" role="status" aria-live="polite"></div>
 
 <div class="content">
+<nav id="section-nav" class="subnav" aria-label="Section" hidden></nav>
 
 <section id="conversations" class="view">
   <div class="split">
@@ -83,7 +82,6 @@
 </section>
 
 <section id="skills" class="view" hidden>
-  <nav class="subnav" aria-label="Skills and files"><button id="skills-catalog-tab" class="selected">Skills</button><button id="skills-files-tab">Virtual files</button></nav>
   <div id="skills-catalog-panel" class="capability-workbench">
     <aside class="capability-list-pane">
       <div class="pane-head"><div><h2>Skills</h2><p class="section-lead">Sandboxed programs written by the agent.</p></div><label>Bot <span class="select"><select id="skill-bot"></select></span></label></div>
@@ -96,23 +94,10 @@
       <details class="skill-test"><summary>Last test</summary><pre id="skill-test-output">No test result.</pre></details>
     </article>
   </div>
-  <div id="skills-files-panel" class="capability-workbench" hidden>
-    <aside class="capability-list-pane">
-      <div class="pane-head"><div><h2>Virtual files</h2><p class="section-lead">Database storage; never the host filesystem.</p></div></div>
-      <div class="vfs-filters">
-        <label>Conversation <span class="select"><select id="vfs-scope"></select></span></label>
-      </div>
-      <div id="vfs-list" class="capability-catalog"><p class="empty">No files.</p></div>
-    </aside>
-    <article class="capability-inspector">
-      <div id="vfs-identity" class="capability-identity"><div><h2>Select a file</h2><p>Paths and contents are scoped to the selected context.</p></div></div>
-      <pre id="vfs-content" class="source-view">File content will appear here.</pre>
-    </article>
-  </div>
+
 </section>
 
 <section id="outgoing" class="view" hidden>
-  <nav class="subnav" aria-label="Operations"><button data-tab="outgoing">Deliveries</button><button data-tab="outcomes">Tool calls</button><button data-tab="jobs">Jobs</button><button data-tab="audit">Audit log</button></nav>
   <div>
     <div class="section-head"><h2>Message delivery</h2></div>
     <p class="section-lead">Every Telegram send with its delivery state. Resolve a sending or uncertain part only after checking the chat.</p>
@@ -127,7 +112,6 @@
 </section>
 
 <section id="outcomes" class="view" hidden>
-  <nav class="subnav" aria-label="Operations"><button data-tab="outgoing">Deliveries</button><button data-tab="outcomes">Tool calls</button><button data-tab="jobs">Jobs</button><button data-tab="audit">Audit log</button></nav>
   <div>
     <div class="section-head"><h2>Tool outcomes</h2></div>
     <p class="section-lead">Resolve unknown outcomes only after checking the external system. Calls are never retried automatically.</p>
@@ -156,7 +140,6 @@
 </section>
 
 <section id="audit" class="view" hidden>
-  <nav class="subnav" aria-label="Operations"><button data-tab="outgoing">Deliveries</button><button data-tab="outcomes">Tool calls</button><button data-tab="jobs">Jobs</button><button data-tab="audit">Audit log</button></nav>
   <div>
     <div class="section-head"><h2>Administrative audit</h2></div>
     <p class="section-lead">Successful changes are committed with their audit record. Credentials are redacted.</p>
@@ -165,7 +148,6 @@
 </section>
 
 <section id="jobs" class="view" hidden>
-  <nav class="subnav" aria-label="Operations"><button data-tab="outgoing">Deliveries</button><button data-tab="outcomes">Tool calls</button><button data-tab="jobs">Jobs</button><button data-tab="audit">Audit log</button></nav>
   <div>
     <div class="section-head"><h2>Queue backlog</h2></div>
     <p class="section-lead">Active jobs grouped by scope. Scopes with no pending or running work are hidden.</p>
@@ -177,13 +159,84 @@
 </section>
 
 <section id="people" class="view" hidden>
-  <nav class="subnav" aria-label="People"><button id="people-access-tab" class="selected">Access</button><button id="people-profiles-tab">Profiles</button></nav>
   <div id="people-access-panel">
     <div class="section-head"><h2>People observed by the agent</h2></div>
     <p class="section-lead">Reader: replies only. User: replies, own tasks and allowed tools. Roles and user blocks apply across every bot and chat of the agent. Downgrading or blocking pauses tasks and retires queued work; restoring access does not replay it.</p>
     <div class="table-scroll"><table><thead><tr><th>Person</th><th>User ID</th><th>Agent</th><th>Role</th><th>Block</th></tr></thead><tbody id="user-list"></tbody></table></div>
   </div>
-  <div id="people-profiles-panel" hidden>
+
+</section>
+
+<section id="knowledge" class="view" hidden>
+  <div class="memory-overview">
+    <div class="section-head"><div><h2>What the agent remembers</h2><p class="section-lead">Memory scoped to the selected conversation. Shared knowledge and people’s facts have their own tabs.</p></div><div class="controls"><label>Conversation <span class="select"><select id="memory-scope"></select></span></label></div></div>
+    <div class="memory-layers">
+      <article class="memory-layer summary-layer">
+        <div class="memory-layer-head"><span class="memory-layer-icon"><svg class="icon"><use href="#i-brain"/></svg></span><div><h3>Long-term memory</h3><p>One line per event, directive or note, compacted from older messages. Old events are merged into day and week lines. Shared across topics.</p></div></div>
+        <div class="memory-metrics"><span id="memory-checkpoint">No checkpoint yet</span><span id="memory-pending">0 recent messages</span></div>
+        <div id="memory-lines" class="memory-facts"><p class="empty">No long-term memory yet.</p></div>
+      </article>
+      <article class="memory-layer facts-layer">
+        <div class="memory-layer-head"><span class="memory-layer-icon"><svg class="icon"><use href="#i-book"/></svg></span><div><h3>Remembered facts</h3><p>Saved when a person explicitly asks the bot to remember something.</p></div></div>
+        <div id="memory-facts" class="memory-facts"><p class="empty">No saved facts in this conversation.</p></div>
+      </article>
+
+    </div>
+  </div>
+</section>
+
+<section id="status" class="view" hidden>
+  <div id="status-health" class="health-strip" aria-live="polite"><span class="status-dot"></span><strong>Loading status…</strong><span></span></div>
+    <article class="status-panel status-failures">
+      <div class="section-head"><div><h2>Needs attention</h2><p class="section-lead">Recent failed jobs. Open System to investigate attempts and delivery. <button type="button" class="quiet" data-tab="jobs">Open jobs</button></p></div></div>
+      <div id="status-failures" class="failure-list"></div>
+    </article>
+  <div class="status-layout">
+    <article class="status-panel status-activity">
+      <div class="section-head"><div><h2>Activity</h2><p class="section-lead">Live counts from the application database.</p></div></div>
+      <div id="status-metrics" class="status-metrics"></div>
+      <div class="status-queue"><h3>Queue</h3><div id="status-queue"></div></div>
+    </article>
+
+
+
+  </div>
+</section>
+
+<section id="mcp" class="view" hidden>
+  <div>
+    <div class="section-head"><h2>MCP servers</h2><div class="controls"><label>Scope <span class="select"><select id="mcp-scope"><option value="shared">Shared</option><option value="worker">Worker replicas</option></select></span></label><button id="mcp-reset" class="quiet" hidden>Reset to configuration file</button><button id="new-mcp"><svg class="icon"><use href="#i-plus"/></svg>Add server</button></div></div>
+    <p class="section-lead">Connect remote HTTP/SSE servers or local stdio processes. Changes override the config file and apply automatically to running replicas. Empty allowlists deny access.</p>
+    <p id="mcp-source" class="section-lead"></p>
+    <div class="table-scroll"><table><thead><tr><th>Server</th><th>Access</th><th>Status</th><th></th></tr></thead><tbody id="mcp-list"></tbody></table></div>
+  </div>
+  <div id="mcp-discovery-wrap" hidden><div class="section-head"><h2>Discovered tools</h2><div class="controls"><button id="mcp-discovery-close" class="quiet">Hide</button></div></div><pre id="mcp-discovery" class="discovery"></pre></div>
+</section>
+
+<section id="settings" class="view" hidden>
+
+
+
+  <div id="advanced-settings">
+  <div>
+    <div class="section-head"><h2>Runtime settings</h2><div class="controls"><label>Scope <span class="select"><select id="settings-scope"><option value="shared">Shared</option><option value="api">API replicas</option><option value="worker">Worker replicas</option></select></span></label></div></div>
+    <p class="section-lead">Database values override configuration and apply without restarting. Database connection, OIDC, listener, public URL and process role are managed outside this editor.</p>
+    <div class="settings-toolbar"><div class="search"><svg class="icon"><use href="#i-search"/></svg><input id="settings-search" type="search" placeholder="Search settings" aria-label="Search settings" autocomplete="off"></div></div>
+  </div>
+  <div id="settings-list"></div>
+  </div>
+</section>
+
+<section id="instructions" class="view" hidden>
+  <form id="prompt-form" class="bot-instructions">
+    <div class="section-head"><div><h2>Bot instructions</h2><p class="section-lead">The system prompt used for this bot's next job.</p></div><div class="controls"><label>Bot <span class="select"><select id="bot-prompt-scope"></select></span></label></div></div>
+    <div class="card"><div class="card-body"><textarea id="bot-prompt" rows="8" maxlength="16000" aria-label="Bot system prompt" placeholder="Describe the bot's role, priorities and boundaries."></textarea></div></div>
+    <div class="editor-status"><span id="bot-prompt-state">Saved</span><span id="bot-prompt-count">0 / 16,000</span></div>
+    <div class="sheet-actions"><button id="prompt-save">Save instructions</button></div>
+  </form>
+</section>
+<section id="profiles" class="view" hidden>
+  <div id="people-profiles-panel">
     <div class="profiles-layout">
       <div class="profiles-roster">
         <div class="section-head"><div><h2>User profiles</h2><p class="section-lead">Facts and preferences remembered across conversations.</p></div></div>
@@ -198,82 +251,54 @@
     </div>
   </div>
 </section>
-
-<section id="knowledge" class="view" hidden>
-  <div class="memory-overview">
-    <div class="section-head"><div><h2>What the agent remembers</h2><p class="section-lead">These layers are added to the model context in this order.</p></div><div class="controls"><label>Conversation <span class="select"><select id="memory-scope"></select></span></label></div></div>
-    <div class="memory-layers">
-      <article class="memory-layer summary-layer">
-        <div class="memory-layer-head"><span class="memory-layer-icon"><svg class="icon"><use href="#i-brain"/></svg></span><div><h3>Long-term memory</h3><p>One line per event, directive or note, compacted from older messages. Old events are merged into day and week lines. Shared across topics.</p></div></div>
-        <div class="memory-metrics"><span id="memory-checkpoint">No checkpoint yet</span><span id="memory-pending">0 recent messages</span></div>
-        <div id="memory-lines" class="memory-facts"><p class="empty">No long-term memory yet.</p></div>
-      </article>
-      <article class="memory-layer facts-layer">
-        <div class="memory-layer-head"><span class="memory-layer-icon"><svg class="icon"><use href="#i-book"/></svg></span><div><h3>Remembered facts</h3><p>Saved when a person explicitly asks the bot to remember something.</p></div></div>
-        <div id="memory-facts" class="memory-facts"><p class="empty">No saved facts in this conversation.</p></div>
-      </article>
+<section id="shared" class="view" hidden>
       <form id="knowledge-form" class="memory-layer knowledge-layer">
         <div class="memory-layer-head"><span class="memory-layer-icon"><svg class="icon"><use href="#i-doc"/></svg></span><div><h3>Shared knowledge</h3><p>Administrator-maintained reference for every bot of this agent.</p></div><label>Agent <span class="select"><select id="knowledge-agent"></select></span></label></div>
-        <textarea id="knowledge-text" rows="10" maxlength="65536" aria-label="Shared knowledge" placeholder="Facts, policies and context every bot of this agent should know."></textarea>
-        <div class="editor-status"><span id="knowledge-state">Saved</span><span id="knowledge-count">0 / 65,536</span></div>
+        <textarea id="knowledge-text" rows="10" maxlength="16000" aria-label="Shared knowledge" placeholder="Facts, policies and context every bot of this agent should know."></textarea>
+        <div class="editor-status"><span id="knowledge-state">Saved</span><span id="knowledge-count">0 / 16,000</span></div>
         <div class="sheet-actions"><button id="knowledge-save">Save knowledge</button></div>
       </form>
-    </div>
-  </div>
 </section>
-
-<section id="status" class="view" hidden>
-  <div id="status-health" class="health-strip" aria-live="polite"><span class="status-dot"></span><strong>Loading status…</strong><span></span></div>
-  <div class="status-layout">
-    <article class="status-panel status-activity">
-      <div class="section-head"><div><h2>Activity</h2><p class="section-lead">Live counts from the application database.</p></div></div>
-      <div id="status-metrics" class="status-metrics"></div>
-      <div class="status-queue"><h3>Queue</h3><div id="status-queue"></div></div>
-    </article>
-    <article class="status-panel">
-      <div class="section-head"><div><h2>Capabilities</h2><p class="section-lead">Configured availability and runtime conditions.</p></div></div>
-      <div id="status-capabilities" class="capability-list"></div>
-    </article>
+<section id="bot-profiles" class="view" hidden>
     <article class="status-panel status-profiles">
       <div class="section-head"><div><h2>Bot profiles</h2><p class="section-lead">The active identity and avatar description available to the agent.</p></div></div>
       <div id="status-profiles" class="bot-profile-list"></div>
     </article>
-    <article class="status-panel status-failures">
-      <div class="section-head"><div><h2>Recent failures</h2><p class="section-lead">Retired jobs that need review or replay.</p></div></div>
-      <div id="status-failures" class="failure-list"></div>
+</section>
+<section id="capabilities" class="view" hidden>
+    <article class="status-panel">
+      <div class="section-head"><div><h2>Capabilities</h2><p class="section-lead">Configured availability and runtime conditions.</p></div></div>
+      <div id="status-capabilities" class="capability-list"></div>
+    </article>
+</section>
+<section id="files" class="view" hidden>
+  <div id="skills-files-panel" class="capability-workbench">
+    <aside class="capability-list-pane">
+      <div class="pane-head"><div><h2>Virtual files</h2><p class="section-lead">Database storage; never the host filesystem.</p></div></div>
+      <div class="vfs-filters">
+        <label>Conversation <span class="select"><select id="vfs-scope"></select></span></label>
+      </div>
+      <div id="vfs-list" class="capability-catalog"><p class="empty">No files.</p></div>
+    </aside>
+    <article class="capability-inspector">
+      <div id="vfs-identity" class="capability-identity"><div><h2>Select a file</h2><p>Paths and contents are scoped to the selected context.</p></div></div>
+      <pre id="vfs-content" class="source-view">File content will appear here.</pre>
     </article>
   </div>
 </section>
-
-<section id="mcp" class="view" hidden>
-  <nav class="subnav" aria-label="Settings"><button data-tab="settings">Runtime</button><button data-tab="mcp">Integrations</button></nav>
-  <div>
-    <div class="section-head"><h2>MCP servers</h2><div class="controls"><label>Scope <span class="select"><select id="mcp-scope"><option value="shared">Shared</option><option value="worker">Worker replicas</option></select></span></label><button id="mcp-reset" class="quiet" hidden>Reset to configuration file</button><button id="new-mcp"><svg class="icon"><use href="#i-plus"/></svg>Add server</button></div></div>
-    <p class="section-lead">Connect remote HTTP/SSE servers or local stdio processes. Changes override the config file and apply automatically to running replicas. Empty allowlists deny access.</p>
-    <p id="mcp-source" class="section-lead"></p>
-    <div class="table-scroll"><table><thead><tr><th>Server</th><th>Access</th><th>Status</th><th></th></tr></thead><tbody id="mcp-list"></tbody></table></div>
-  </div>
-  <div id="mcp-discovery-wrap" hidden><div class="section-head"><h2>Discovered tools</h2><div class="controls"><button id="mcp-discovery-close" class="quiet">Hide</button></div></div><pre id="mcp-discovery" class="discovery"></pre></div>
-</section>
-
-<section id="settings" class="view" hidden>
-  <nav class="subnav" aria-label="Settings"><button data-tab="settings">Runtime</button><button data-tab="mcp">Integrations</button></nav>
-  <form id="prompt-form" class="bot-instructions">
-    <div class="section-head"><div><h2>Bot instructions</h2><p class="section-lead">The system prompt used for this bot's next job.</p></div><div class="controls"><label>Bot <span class="select"><select id="bot-prompt-scope"></select></span></label></div></div>
-    <div class="card"><div class="card-body"><textarea id="bot-prompt" rows="8" maxlength="65536" aria-label="Bot system prompt" placeholder="Describe the bot's role, priorities and boundaries."></textarea></div></div>
-    <div class="editor-status"><span id="bot-prompt-state">Saved</span><span id="bot-prompt-count">0 / 65,536</span></div>
-    <div class="sheet-actions"><button id="prompt-save">Save instructions</button></div>
-  </form>
+<section id="tool-limits" class="view" hidden>
   <form id="bot-limits-form" class="bot-instructions">
-    <div class="section-head"><div><h2>Bot tool limits</h2><p class="section-lead">Caps tool use per reply for the bot selected above, in every chat. 0 keeps the global limit; a conversation can set a lower cap of its own.</p></div></div>
+    <div class="section-head"><div><h2>Bot tool limits</h2><label>Bot <span class="select"><select id="limits-bot"></select></span></label><p class="section-lead">Caps tool use per reply for the selected bot, in every chat. 0 keeps the global limit; a conversation can set a lower cap of its own.</p></div></div>
     <div class="card"><div class="form-group">
       <label class="row"><span>Tool rounds <small>Model turns in the tool phase</small></span><input id="bot-tool-rounds" type="number" min="0" max="32" value="0"></label>
       <label class="row"><span>Tool calls <small>Tool invocations in total</small></span><input id="bot-tool-calls" type="number" min="0" max="64" value="0"></label>
     </div></div>
     <div class="sheet-actions"><button id="bot-limits-save">Save tool limits</button></div>
   </form>
+</section>
+<section id="chat-settings" class="view" hidden>
   <form id="chat-behavior-form" class="bot-instructions">
-    <div class="section-head"><div><h2>Conversation behavior</h2><p class="section-lead">Controls when this bot responds in one specific Telegram chat. Receiving and remembering messages is independent from replying.</p></div><div class="controls"><label>Conversation <span class="select"><select id="chat-behavior-scope"></select></span></label></div></div>
+    <div class="section-head"><div><h2>Reply rules</h2><p class="section-lead">Controls when this bot responds in one specific Telegram chat. Receiving and remembering messages is independent from replying.</p></div><div class="controls"><label>Conversation <span class="select"><select id="chat-behavior-scope"></select></span></label></div></div>
     <div class="card"><div class="form-group">
       <label class="row"><span>Group messages <small>Mentions and replies, or every message</small></span><span class="select"><select id="chat-group-response"><option value="mentions">Mentions and replies only</option><option value="all">All messages except this bot's own</option></select></span></label>
       <label class="row"><span>Respond to other bots <small>Bot messages remain visible when disabled</small></span><input id="chat-respond-bots" type="checkbox" class="switch"></label>
@@ -284,19 +309,9 @@
       <label class="row"><span>Tool calls <small>Per reply here; 0 keeps the bot and global limits</small></span><input id="chat-tool-calls" type="number" min="0" max="64" value="0"></label>
     </div></div>
     <p class="help">To receive messages from other bots, enable Bot-to-Bot Communication Mode in @BotFather. The receiving bot must also be a group administrator or have Group Privacy Mode disabled.</p>
-    <div class="sheet-actions"><button id="chat-behavior-save">Save conversation behavior</button></div>
-    <div class="section-head"><div><h2>Behaviour corrections</h2><p class="section-lead">Changes the bot proposed for itself in this conversation while updating its memory. Only approved corrections are added to its context.</p></div></div>
-    <div class="card"><div id="chat-corrections" class="memory-facts"></div></div>
+    <div class="sheet-actions"><button id="chat-behavior-save">Save reply rules</button></div>
+    <p class="context-link">Learned corrections are managed in Agent context. <button id="chat-corrections-link" type="button" class="quiet">Review this chat’s corrections</button></p>
   </form>
-  <details id="advanced-settings" class="advanced-settings">
-    <summary><span>Advanced runtime</span><small>Infrastructure limits, providers and diagnostics</small></summary>
-  <div>
-    <div class="section-head"><h2>Runtime settings</h2><div class="controls"><label>Scope <span class="select"><select id="settings-scope"><option value="shared">Shared</option><option value="api">API replicas</option><option value="worker">Worker replicas</option></select></span></label></div></div>
-    <p class="section-lead">Database values override configuration and apply without restarting. Database connection, OIDC, listener, public URL and process role are managed outside this editor.</p>
-    <div class="settings-toolbar"><div class="search"><svg class="icon"><use href="#i-search"/></svg><input id="settings-search" type="search" placeholder="Search settings" aria-label="Search settings" autocomplete="off"></div></div>
-  </div>
-  <div id="settings-list"></div>
-  </details>
 </section>
 
 </div>
@@ -416,13 +431,9 @@
 
 <dialog id="more-sheet" class="nav-sheet" aria-labelledby="more-title">
   <div class="sheet-head"><h2 id="more-title">More</h2><button type="button" class="sheet-close" data-close="more-sheet" aria-label="Close">×</button></div>
-  <div class="more-links">
-    <button data-tab="behaviour"><svg class="icon"><use href="#i-check"/></svg><span>Behaviour</span><small>Corrections the bot proposed for itself</small></button>
-    <button data-tab="skills"><svg class="icon"><use href="#i-code"/></svg><span>Skills &amp; files</span><small>Sandboxed capabilities and virtual storage</small></button>
-    <button data-tab="status"><svg class="icon"><use href="#i-status"/></svg><span>Status</span><small>Health, activity and capabilities</small></button>
-    <button data-tab="outgoing"><svg class="icon"><use href="#i-wrench"/></svg><span>Operations</span><small>Deliveries, tool calls and audit</small></button>
-    <button data-tab="settings"><svg class="icon"><use href="#i-sliders"/></svg><span>Settings</span><small>Runtime and integrations</small></button>
-  </div>
+  <div class="more-links"><button data-tab="people" aria-label="Users & access"><svg class="icon"><use href="#i-people"/></svg><span>Users &amp; access</span><small>Roles, permissions and blocks</small></button>
+<button data-tab="mcp" aria-label="Tools & files"><svg class="icon"><use href="#i-plug"/></svg><span>Tools &amp; files</span><small>Integrations, skills, files and limits</small></button>
+<button data-tab="settings" aria-label="System"><svg class="icon"><use href="#i-sliders"/></svg><span>System</span><small>Runtime, jobs, deliveries and audit</small></button></div>
 </dialog>
 
 <dialog id="alert" class="alert" aria-labelledby="alert-title">
