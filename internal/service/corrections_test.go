@@ -147,3 +147,23 @@ func TestDisabledCorrectionIsNotProposedAgainAndAutoApprove(t *testing.T) {
 		t.Fatalf("auto-approve or dedup failed: %+v", list)
 	}
 }
+
+func TestReviewCorrectionSourceMustBeInReviewedMessages(t *testing.T) {
+	e, _, _, scope := engineFixture(t)
+	ctx := context.Background()
+	accept(t, e, scope, 81, "Please answer briefly", false)
+	e.Model = &summaryModel{operations: `[{"action":"add","text":"Keep replies brief","reason":"User requested it","source_message_id":81},{"action":"add","text":"Use paragraphs","reason":"No concrete source","source_message_id":99999}]`}
+	reviewOnce(t, e, scope)
+	list, err := e.DB.Agent().Corrections(ctx, scope, "")
+	if err != nil || len(list) != 2 {
+		t.Fatalf("corrections: %+v %v", list, err)
+	}
+	for _, rule := range list {
+		if rule.Text == "Keep replies brief" && rule.SourceMessageID != 81 {
+			t.Fatalf("source lost: %+v", rule)
+		}
+		if rule.Text == "Use paragraphs" && rule.SourceMessageID != 0 {
+			t.Fatalf("invented source: %+v", rule)
+		}
+	}
+}

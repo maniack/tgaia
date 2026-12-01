@@ -101,10 +101,10 @@ func (a *AgentStore) CancelTaskJobs(ctx context.Context, agentID string, botID, 
 // CompactionPolicy bounds how often a chat is compacted. A compaction rewrites
 // the whole cumulative memory, so it should run per batch, not per message.
 type CompactionPolicy struct {
-	MinMessages  int           // Compact once this many messages have left the window.
-	MaxUncompact int           // ...or earlier, once this many messages are not yet summarized (0 = ignore).
-	SessionWindow time.Duration // Silence window for session-tier compaction (0 = same as background window).
-	SessionMinMsgs int          // Min eligible messages for session compaction (0 = same as MinMessages).
+	MinMessages    int           // Compact once this many messages have left the window.
+	MaxUncompact   int           // ...or earlier, once this many messages are not yet summarized (0 = ignore).
+	SessionWindow  time.Duration // Silence window for session-tier compaction (0 = same as background window).
+	SessionMinMsgs int           // Min eligible messages for session compaction (0 = same as MinMessages).
 }
 
 // Tick coordinates scheduler replicas through a short DB transaction. LLM work
@@ -301,7 +301,7 @@ func (a *AgentStore) OperationalStatus(ctx context.Context) (OperationalStatus, 
 		dest *int64
 	}{
 		{"SELECT COUNT(*) FROM telegram_bots WHERE bot_id>0", &result.Bots},
-		{"SELECT COUNT(*) FROM chat_directory", &result.Chats},
+		{"SELECT COUNT(*) FROM (SELECT DISTINCT c.agent_id,c.chat_id,t.thread_id FROM chat_directory c JOIN chat_topics t ON c.agent_id=t.agent_id AND c.bot_id=t.bot_id AND c.chat_id=t.chat_id WHERE c.bot_id>0 AND (c.is_forum=TRUE OR t.thread_id=0)) AS conversations", &result.Chats},
 		{"SELECT COUNT(*) FROM seen_users", &result.Users},
 		{"SELECT COUNT(*) FROM conversation_messages", &result.Messages},
 		{"SELECT COUNT(*) FROM memory_episodes WHERE kind='fact'", &result.RememberedFacts},

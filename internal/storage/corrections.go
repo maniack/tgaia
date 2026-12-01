@@ -65,6 +65,10 @@ func (a *AgentStore) ProposeCorrections(ctx context.Context, s chat.Scope, propo
 	}
 	now := time.Now().UTC().UnixMilli()
 	for _, p := range proposals {
+		sourceID, sourceThread, err := a.correctionSource(ctx, s, p.SourceMessageID)
+		if err != nil {
+			return err
+		}
 		text := strings.TrimSpace(p.Text)
 		key := strings.ToLower(text)
 		if text == "" || len([]rune(text)) > CorrectionTextLimit || seen[key] || live >= correctionsPerChat {
@@ -74,7 +78,7 @@ func (a *AgentStore) ProposeCorrections(ctx context.Context, s chat.Scope, propo
 		if r := []rune(reason); len(r) > CorrectionTextLimit {
 			reason = string(r[:CorrectionTextLimit])
 		}
-		if err := a.db.WithContext(ctx).Exec("INSERT INTO behavior_corrections (agent_id,bot_id,chat_id,text,reason,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)", s.AgentID, s.BotID, s.ChatID, text, reason, status, now, now).Error; err != nil {
+		if err := a.db.WithContext(ctx).Exec("INSERT INTO behavior_corrections (agent_id,bot_id,chat_id,text,reason,status,created_at,updated_at,source_message_id,source_thread_id) VALUES (?,?,?,?,?,?,?,?,?,?)", s.AgentID, s.BotID, s.ChatID, text, reason, status, now, now, sourceID, sourceThread).Error; err != nil {
 			return err
 		}
 		seen[key] = true
@@ -115,6 +119,10 @@ func (a *AgentStore) ApplyReviewOperations(ctx context.Context, s chat.Scope, op
 	}
 	now := time.Now().UTC().UnixMilli()
 	for _, op := range ops {
+		sourceID, sourceThread, err := a.correctionSource(ctx, s, op.SourceMessageID)
+		if err != nil {
+			return err
+		}
 		switch op.Action {
 		case "add":
 			text := strings.TrimSpace(op.Text)
@@ -126,8 +134,8 @@ func (a *AgentStore) ApplyReviewOperations(ctx context.Context, s chat.Scope, op
 			if r := []rune(reason); len(r) > CorrectionTextLimit {
 				reason = string(r[:CorrectionTextLimit])
 			}
-			if err := a.db.WithContext(ctx).Exec(`INSERT INTO behavior_corrections (agent_id,bot_id,chat_id,text,reason,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)`,
-				s.AgentID, s.BotID, s.ChatID, text, reason, newStatus, now, now).Error; err != nil {
+			if err := a.db.WithContext(ctx).Exec(`INSERT INTO behavior_corrections (agent_id,bot_id,chat_id,text,reason,status,created_at,updated_at,source_message_id,source_thread_id) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+				s.AgentID, s.BotID, s.ChatID, text, reason, newStatus, now, now, sourceID, sourceThread).Error; err != nil {
 				return err
 			}
 			seen[key] = true
@@ -145,8 +153,8 @@ func (a *AgentStore) ApplyReviewOperations(ctx context.Context, s chat.Scope, op
 			if r := []rune(reason); len(r) > CorrectionTextLimit {
 				reason = string(r[:CorrectionTextLimit])
 			}
-			if err := a.db.WithContext(ctx).Exec(`UPDATE behavior_corrections SET text=?,reason=?,updated_at=?,version=version+1 WHERE agent_id=? AND bot_id=? AND chat_id=? AND id=?`,
-				text, reason, now, s.AgentID, s.BotID, s.ChatID, c.ID).Error; err != nil {
+			if err := a.db.WithContext(ctx).Exec(`UPDATE behavior_corrections SET text=?,reason=?,updated_at=?,source_message_id=?,source_thread_id=?,version=version+1 WHERE agent_id=? AND bot_id=? AND chat_id=? AND id=?`,
+				text, reason, now, sourceID, sourceThread, s.AgentID, s.BotID, s.ChatID, c.ID).Error; err != nil {
 				return err
 			}
 		case "merge":
@@ -178,8 +186,8 @@ func (a *AgentStore) ApplyReviewOperations(ctx context.Context, s chat.Scope, op
 			live -= freed
 			key := strings.ToLower(text)
 			if !seen[key] && live < correctionsPerChat {
-				if err := a.db.WithContext(ctx).Exec(`INSERT INTO behavior_corrections (agent_id,bot_id,chat_id,text,reason,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)`,
-					s.AgentID, s.BotID, s.ChatID, text, reason, newStatus, now, now).Error; err != nil {
+				if err := a.db.WithContext(ctx).Exec(`INSERT INTO behavior_corrections (agent_id,bot_id,chat_id,text,reason,status,created_at,updated_at,source_message_id,source_thread_id) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+					s.AgentID, s.BotID, s.ChatID, text, reason, newStatus, now, now, sourceID, sourceThread).Error; err != nil {
 					return err
 				}
 				seen[key] = true
@@ -237,4 +245,20 @@ func (a *AgentStore) SetCorrection(ctx context.Context, s chat.Scope, id, versio
 		return errors.New("correction version conflict")
 	}
 	return nil
+}
+
+// correctionSource resolves the topic from persisted evidence, restricted to this bot/chat.
+func (a *AgentStore) correctionSource(ctx context.Context, s chat.Scope, id int64) (int64, int64, error) {
+	if id <= 0 {
+		return 0, 0, nil
+	}
+	var rows []agent.Message
+	err := a.db.WithContext(ctx).Table("conversation_messages").Select("message_id,thread_id").Where("agent_id=? AND bot_id=? AND chat_id=? AND message_id=?", s.AgentID, s.BotID, s.ChatID, id).Limit(1).Find(&rows).Error
+	if err != nil {
+		return 0, 0, err
+	}
+	if len(rows) == 0 {
+		return 0, 0, nil
+	}
+	return rows[0].MessageID, rows[0].ThreadID, nil
 }

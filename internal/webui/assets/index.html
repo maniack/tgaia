@@ -6,6 +6,8 @@
 <meta name="color-scheme" content="light dark">
 <title>tgaia · Agent workspace</title>
 <link rel="stylesheet" href="/assets/style.css">
+<script src="/assets/workspace.js" defer></script>
+<script src="/assets/files.js" defer></script>
 <script src="/assets/conversations.js" defer></script>
 <script src="/assets/app.js" defer></script>
 </head>
@@ -124,7 +126,7 @@
 <section id="tasks" class="view" hidden>
   <div>
     <div class="section-head"><h2>All scheduled tasks</h2><div class="controls"><button id="new-task"><svg class="icon"><use href="#i-plus"/></svg>New task</button></div></div>
-    <div class="table-scroll"><table><thead><tr><th>Task prompt</th><th>Bot / chat / author</th><th>Next run</th><th>Status</th><th></th></tr></thead><tbody id="task-list"></tbody></table></div>
+    <div class="table-scroll"><table><thead><tr><th>Task prompt</th><th>Bot / chat / author</th><th>Next run</th><th>Status / last execution</th><th></th></tr></thead><tbody id="task-list"></tbody></table></div>
   </div>
 </section>
 
@@ -135,6 +137,7 @@
       <div class="controls">
         <label>Chat <span class="select"><select id="behaviour-chat-filter"></select></span></label>
         <label>Status <span class="select"><select id="behaviour-status-filter"><option value="">All statuses</option><option value="pending">Pending</option><option value="approved">Approved</option><option value="disabled">Disabled</option></select></span></label>
+        <label>Search corrections <input id="behaviour-search" type="search" placeholder="Rule or reason"></label>
         <button id="behaviour-clear" class="quiet" type="button" disabled>Clear filters</button>
       </div>
     </div>
@@ -157,8 +160,8 @@
     <div class="table-scroll"><table><thead><tr><th>Scope</th><th>Pending</th><th>Running</th><th>Retry</th><th>Oldest pending</th><th>Status</th><th></th></tr></thead><tbody id="queue-backlog"></tbody></table></div>
   </div>
   <div>
-    <div class="section-head"><h2>Queue jobs</h2><div class="controls"><label>Kind <span class="select"><select id="jobs-kind"><option value="">All kinds</option><option value="respond">Respond</option><option value="compact">Compact</option><option value="review_behavior">Behavior review</option><option value="message_action">Message action</option><option value="media">Media</option><option value="failure_notice">Failure notice</option></select></span></label><label>Status <span class="select"><select id="jobs-status"><option value="">All statuses</option><option value="pending">Pending</option><option value="leased">Running</option><option value="retry">Retry</option><option value="completed">Completed</option><option value="dead">Dead</option></select></span></label><button id="jobs-clear" class="quiet" type="button" disabled>Clear filters</button></div></div>
-    <p class="section-lead">All queue jobs across every kind, newest first. Payload and failure details expand inline. Filters apply to the current page.</p>
+    <div class="section-head"><h2>Queue jobs</h2><div class="controls"><label>Kind <span class="select"><select id="jobs-kind"><option value="">All kinds</option><option value="respond">Respond</option><option value="compact">Memory compaction</option><option value="compact_session">Session compaction</option><option value="review_behavior">Behavior review</option><option value="message_action">Message action</option><option value="media">Media</option><option value="failure_notice">Failure notice</option></select></span></label><label>Status <span class="select"><select id="jobs-status"><option value="">All statuses</option><option value="pending">Pending</option><option value="leased">Running</option><option value="retry">Retry</option><option value="completed">Completed</option><option value="dead">Failed</option><option value="cancelled">Cancelled</option></select></span></label><button id="jobs-clear" class="quiet" type="button" disabled>Clear filters</button></div></div>
+    <p class="section-lead">Filter the full job history. Open a job to inspect its request, tools and delivery.</p>
     <div class="table-scroll"><table><thead><tr><th>Job</th><th>Scope</th><th>Status</th><th>Details</th><th>Created</th><th></th></tr></thead><tbody id="jobs-list"></tbody></table></div>
   </div>
 </section>
@@ -175,7 +178,7 @@
 <section id="knowledge" class="view" hidden>
   <div class="memory-overview">
     <div class="section-head"><div><h2>What the agent remembers</h2><p class="section-lead">Memory scoped to the selected conversation. Shared knowledge and people’s facts have their own tabs.</p></div><div class="controls"><label>Conversation <span class="select"><select id="memory-scope"></select></span></label></div></div>
-    <div class="memory-layers">
+    <div class="controls memory-filters"><label>Search memory<input id="memory-search" type="search" placeholder="Words in remembered content"></label><label>Type<select id="memory-kind"><option value="">All types</option><option value="directive">Directives</option><option value="note">Notes</option><option value="event">Events</option></select></label><label>Events since<input id="memory-since" type="date"></label><button id="memory-clear" type="button" class="quiet">Clear filters</button></div><p id="memory-filter-note" class="section-lead"></p><div class="memory-layers">
       <article class="memory-layer summary-layer">
         <div class="memory-layer-head"><span class="memory-layer-icon"><svg class="icon"><use href="#i-brain"/></svg></span><div><h3>Long-term memory</h3><p>One line per event, directive or note, compacted from older messages. Old events are merged into day and week lines. Shared across topics.</p></div></div>
         <div class="memory-metrics"><span id="memory-checkpoint">No checkpoint yet</span><span id="memory-pending">0 recent messages</span></div>
@@ -193,8 +196,8 @@
 <section id="status" class="view" hidden>
   <div id="status-health" class="health-strip" aria-live="polite"><span class="status-dot"></span><strong>Loading status…</strong><span></span></div>
     <article id="status-failures-panel" class="status-panel status-failures" hidden>
-      <div class="section-head"><div><h2>Needs attention</h2><p class="section-lead">Recent failed jobs. Open System to investigate attempts and delivery. <button type="button" class="quiet" data-tab="jobs">Open jobs</button></p></div></div>
-      <div id="status-failures" class="failure-list"></div>
+      <div class="section-head"><div><h2>Recent failed work</h2><p class="section-lead">Grouped failures from the ten most recent failed jobs. Historical failures do not necessarily mean the service is currently unavailable. <button type="button" class="quiet" data-tab="jobs">Open jobs</button></p></div></div>
+      <div id="status-failures" class="failure-list"></div><button id="failures-toggle" class="quiet" type="button">Show older failures</button>
     </article>
   <div class="status-layout">
     <article class="status-panel status-activity">
@@ -235,10 +238,10 @@
 
 <section id="instructions" class="view" hidden>
   <form id="prompt-form" class="bot-instructions">
-    <div class="section-head"><div><h2>Bot instructions</h2><p class="section-lead">The system prompt used for this bot's next job.</p></div><div class="controls"><label>Bot <span class="select"><select id="bot-prompt-scope"></select></span></label></div></div>
+    <div class="section-head"><div><h2>Bot instructions</h2><p class="section-lead">Override the default instruction for this bot. Leaving this empty uses the configured default file.</p></div><div class="controls"><label>Bot <span class="select"><select id="bot-prompt-scope"></select></span></label></div></div>
     <div class="card"><div class="card-body"><textarea id="bot-prompt" rows="8" maxlength="16000" aria-label="Bot system prompt" placeholder="Describe the bot's role, priorities and boundaries."></textarea></div></div>
     <div class="editor-status"><span id="bot-prompt-state">Saved</span><span id="bot-prompt-count">0 / 16,000</span></div>
-    <div class="sheet-actions"><button id="prompt-save">Save instructions</button></div>
+    <div class="sheet-actions"><button id="prompt-save">Save instructions</button></div><p id="prompt-source" class="section-lead"></p><details class="technical"><summary>Effective base instruction (saved)</summary><pre id="effective-prompt" class="context-copy"></pre></details><div class="context-source-actions"><button type="button" id="context-preview" class="quiet">Inspect context sources for selected chat</button><p class="section-lead">Identity, approved corrections, conversation memory and sender facts are added at execution time. The exact request depends on the message and context budget.</p></div>
   </form>
 </section>
 <section id="profiles" class="view" hidden>
@@ -273,24 +276,25 @@
 </section>
 <section id="capabilities" class="view" hidden>
     <article class="status-panel">
-      <div class="section-head"><div><h2>Capabilities</h2><p class="section-lead">Configured availability and runtime conditions.</p></div></div>
+      <div class="section-head"><div><h2>Capabilities</h2><p class="section-lead">Configuration inventory, not a live connectivity test. “Configured” means enabled in settings; external availability may differ.</p></div></div>
       <div id="status-capabilities" class="capability-list"></div>
     </article>
 </section>
 <section id="files" class="view" hidden>
-  <div id="skills-files-panel" class="capability-workbench">
-    <aside class="capability-list-pane">
-      <div class="pane-head"><div><h2>Virtual files</h2><p class="section-lead">Database storage; never the host filesystem.</p></div></div>
-      <div class="vfs-filters">
-        <label>Conversation <span class="select"><select id="vfs-scope"></select></span></label>
-      </div>
-      <div id="vfs-list" class="capability-catalog"><p class="empty">No files.</p></div>
-    </aside>
-    <article class="capability-inspector">
-      <div id="vfs-identity" class="capability-identity"><div><h2>Select a file</h2><p>Paths and contents are scoped to the selected context.</p></div></div>
-      <pre id="vfs-content" class="source-view">File content will appear here.</pre>
-    </article>
-  </div>
+ <div class="section-head"><div><h2>Files</h2><p class="section-lead">Each bot has its own root. Chat folders keep files isolated between conversations.</p></div></div>
+ <div id="skills-files-panel" class="capability-workbench file-workbench">
+  <aside class="capability-list-pane">
+   <div class="vfs-filters"><label>Find in selected chat<input id="vfs-search" type="search" placeholder="File or folder name"></label><p id="vfs-count" class="section-lead">Choose a chat folder to load its files.</p></div>
+   <select id="vfs-scope" hidden aria-label="File context"></select>
+   <nav id="vfs-list" class="file-tree" aria-label="Files and folders"></nav>
+  </aside>
+  <article id="vfs-preview" class="capability-inspector" hidden>
+   <button id="vfs-back" type="button" class="quiet">← Files</button>
+   <div id="vfs-identity" class="capability-identity"></div>
+   <pre id="vfs-content" class="source-view"></pre>
+  </article>
+  <div id="vfs-empty" class="empty">Open a chat folder to browse its files.</div>
+ </div>
 </section>
 <section id="tool-limits" class="view" hidden>
   <form id="bot-limits-form" class="bot-instructions">
@@ -299,7 +303,7 @@
       <label class="row"><span>Tool rounds <small>Model turns in the tool phase</small></span><input id="bot-tool-rounds" type="number" min="0" max="32" value="0"></label>
       <label class="row"><span>Tool calls <small>Tool invocations in total</small></span><input id="bot-tool-calls" type="number" min="0" max="64" value="0"></label>
     </div></div>
-    <div class="sheet-actions"><button id="bot-limits-save">Save tool limits</button></div>
+    <p id="bot-effective-limits" class="effective-values"></p><div class="sheet-actions"><button id="bot-limits-save">Save tool limits</button></div>
   </form>
 </section>
 <section id="chat-settings" class="view" hidden>
@@ -315,7 +319,7 @@
       <label class="row"><span>Tool calls <small>Per reply here; 0 keeps the bot and global limits</small></span><input id="chat-tool-calls" type="number" min="0" max="64" value="0"></label>
     </div></div>
     <p class="help">To receive messages from other bots, enable Bot-to-Bot Communication Mode in @BotFather. The receiving bot must also be a group administrator or have Group Privacy Mode disabled.</p>
-    <div class="sheet-actions"><button id="chat-behavior-save">Save reply rules</button></div>
+    <div class="sheet-actions"><p id="chat-effective-limits" class="effective-values"></p><button id="chat-behavior-save">Save reply rules</button></div>
     <p class="context-link">Learned corrections are managed in Agent context. <button id="chat-corrections-link" type="button" class="quiet">Review this chat’s corrections</button></p>
   </form>
 </section>
@@ -435,6 +439,12 @@
   </form>
 </dialog>
 
+<dialog id="context-sheet" class="sheet job-sheet" aria-labelledby="context-title"><div class="sheet-head"><h2 id="context-title">Context sources</h2><button type="button" class="sheet-close" data-close="context-sheet" aria-label="Close context sources">×</button></div><div id="context-detail" class="sheet-body"></div></dialog>
+<dialog id="source-sheet" class="sheet" aria-labelledby="source-title"><div class="sheet-head"><h2 id="source-title">Source message</h2><button type="button" class="sheet-close" data-close="source-sheet" aria-label="Close source message">×</button></div><div id="source-detail" class="sheet-body"></div></dialog>
+<dialog id="job-sheet" class="sheet job-sheet" aria-labelledby="job-title">
+ <div class="sheet-head"><h2 id="job-title">Job details</h2><button type="button" class="sheet-close" data-close="job-sheet" aria-label="Close job details">×</button></div>
+ <div id="job-detail" class="sheet-body"></div>
+</dialog>
 <dialog id="more-sheet" class="nav-sheet" aria-labelledby="more-title">
   <div class="sheet-head"><h2 id="more-title">More sections</h2><button type="button" class="sheet-close" data-close="more-sheet" aria-label="Close">×</button></div>
   <div class="more-links">

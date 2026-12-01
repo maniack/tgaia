@@ -21,6 +21,7 @@ import (
 	"github.com/maniack/tgaia/internal/config"
 	"github.com/maniack/tgaia/internal/messages"
 	"github.com/maniack/tgaia/internal/queue"
+	"github.com/maniack/tgaia/internal/service"
 	"github.com/maniack/tgaia/internal/storage"
 	"github.com/maniack/tgaia/internal/telegram"
 	"github.com/maniack/tgaia/internal/telemetry"
@@ -100,7 +101,7 @@ func (s *Server) Handler() http.Handler {
 		})
 		r.Get("/assets/{name}", func(w http.ResponseWriter, r *http.Request) {
 			name := chi.URLParam(r, "name")
-			if name != "app.js" && name != "conversations.js" && name != "style.css" {
+			if name != "app.js" && name != "conversations.js" && name != "files.js" && name != "workspace.js" && name != "style.css" {
 				http.NotFound(w, r)
 				return
 			}
@@ -129,6 +130,7 @@ func (s *Server) Handler() http.Handler {
 		r.Post("/api/queue-pause", s.mutation((*Server).queuePause))
 		r.Post("/api/queue-resume", s.mutation((*Server).queueResume))
 		r.Get("/api/queue/backlog", s.queueBacklog)
+		r.Get("/api/jobs/{id}", s.jobDetail)
 		r.Get("/api/runtime", func(w http.ResponseWriter, r *http.Request) {
 			if s.RuntimeStatus != nil {
 				send(w, s.RuntimeStatus())
@@ -143,6 +145,8 @@ func (s *Server) Handler() http.Handler {
 		r.Post("/api/message-action", s.mutation((*Server).messageAction))
 		r.Get("/api/context", s.context)
 		r.Get("/api/user-profile", s.userProfile)
+		r.Get("/api/context-sources", s.contextSources)
+		r.Get("/api/source-message", s.sourceMessage)
 		r.Get("/api/skills", s.skills)
 		r.Delete("/api/skills", s.mutation((*Server).deleteSkill))
 		r.Post("/api/skills/approve", s.mutation((*Server).approveSkill))
@@ -604,7 +608,7 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 	}
 	base := s.Base.Settings()
 	effective := s.Base.Settings()
-	resolved, _, err := s.Settings.LoadResolved(r.Context(), scoped.Scope())
+	resolved, resolvedRows, err := s.Settings.LoadResolved(r.Context(), scoped.Scope())
 	if err != nil {
 		result(w, err)
 		return
@@ -614,6 +618,10 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 	}
 	if cfg, err := s.Base.WithSettings(resolved); err == nil {
 		effective = cfg.Settings()
+	}
+	sources := map[string]string{}
+	for _, row := range resolvedRows {
+		sources[row.Name] = row.Scope + " override"
 	}
 	for key, value := range base {
 		if protectedUISetting(key) || !config.AllowedSettingScope(scoped.Scope(), key) {
@@ -625,7 +633,12 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 			value = ""
 			current = ""
 		}
-		rows = append(rows, map[string]any{"scope": scoped.Scope(), "name": key, "file_value": value, "effective_value": current, "override_value": override.Value, "secret": config.SecretSetting(key), "overridden": ok, "version": override.Version, "restart_required": false})
+		rows = append(rows, map[string]any{"scope": scoped.Scope(), "name": key, "file_value": value, "effective_value": current, "override_value": override.Value, "secret": config.SecretSetting(key), "overridden": ok, "version": override.Version, "restart_required": false, "source": func() string {
+			if source := sources[key]; source != "" {
+				return source
+			}
+			return "configuration file"
+		}()})
 	}
 	send(w, rows)
 }
@@ -698,7 +711,22 @@ func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
 		result(w, err)
 		return
 	}
-	send(w, map[string]any{"prompt": value, "tool_rounds": rounds, "tool_calls": calls})
+	cfg, err := s.workerConfig(r.Context())
+	if err != nil {
+		result(w, err)
+		return
+	}
+	source := "Bot override"
+	effective := value
+	if strings.TrimSpace(value) == "" {
+		source = "Default prompt file"
+		effective, err = service.BotPrompt(r.Context(), s.DB, sc.AgentID, sc.BotID, cfg.DefaultPromptFile, cfg.Limit("system_prompt_bytes"))
+	}
+	previewError := ""
+	if err != nil {
+		previewError = "Default prompt is unavailable on this replica; verify the worker configuration."
+	}
+	send(w, map[string]any{"prompt": value, "effective_prompt": effective, "prompt_source": source, "preview_error": previewError, "tool_rounds": rounds, "tool_calls": calls, "global_tool_rounds": cfg.Limit("tool_rounds"), "global_tool_calls": cfg.Limit("tool_calls")})
 }
 func (s *Server) putBotToolLimits(w http.ResponseWriter, r *http.Request) {
 	var in struct {
@@ -929,12 +957,12 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = n
 	}
-	page, err := s.DB.Agent().AdminPage(r.Context(), chi.URLParam(r, "kind"), r.URL.Query().Get("cursor"), limit, scope(r))
+	page, err := s.DB.Agent().AdminPage(r.Context(), chi.URLParam(r, "kind"), r.URL.Query().Get("cursor"), limit, scope(r), storage.JobFilter{Kind: r.URL.Query().Get("job_kind"), Status: r.URL.Query().Get("status"), Query: r.URL.Query().Get("q"), ActorType: r.URL.Query().Get("actor_type")})
 	if err != nil {
 		result(w, err)
 		return
 	}
-	if kind := chi.URLParam(r, "kind"); kind == "bots" || kind == "chats" {
+	if kind := chi.URLParam(r, "kind"); kind == "bots" || kind == "chats" || kind == "jobs" {
 		s.labelBotScopes(page.Items)
 	}
 	send(w, page)
@@ -1082,4 +1110,19 @@ func (s *Server) userRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result(w, s.DB.Agent().SetRole(r.Context(), in.AgentID, in.UserID, in.Role, in.Version))
+}
+
+func (s *Server) jobDetail(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil || id <= 0 {
+		http.Error(w, "Invalid job ID", 400)
+		return
+	}
+	detail, err := s.DB.Agent().AdminJobDetail(r.Context(), id)
+	if err != nil {
+		http.Error(w, "Job unavailable", 404)
+		return
+	}
+	s.labelBotScopes([]map[string]any{detail.Job})
+	send(w, detail)
 }

@@ -23,15 +23,27 @@ type Page struct {
 	Items []map[string]any `json:"items"`
 	Next  string           `json:"next_cursor"`
 }
+type JobFilter struct {
+	Query     string
+	ActorType string
+	Kind      string
+	Status    string
+}
+
 type pageCursor struct {
+	Filter JobFilter
 	Kind   string
 	Scope  chat.Scope
 	Values []string
 }
 
 // AdminPage uses an allowlisted query and a stable composite key, never SQL supplied by clients.
-func (a *AgentStore) AdminPage(ctx context.Context, kind, cursor string, limit int, scope chat.Scope) (Page, error) {
+func (a *AgentStore) AdminPage(ctx context.Context, kind, cursor string, limit int, scope chat.Scope, filters ...JobFilter) (Page, error) {
 	result := Page{Items: []map[string]any{}}
+	filter := JobFilter{}
+	if len(filters) > 0 {
+		filter = filters[0]
+	}
 	if limit < 1 || limit > 100 || len(cursor) > 4096 {
 		return result, errors.New("invalid page")
 	}
@@ -53,7 +65,7 @@ func (a *AgentStore) AdminPage(ctx context.Context, kind, cursor string, limit i
 		query = "SELECT u.agent_id,u.user_id,u.username,u.name,u.language_code,u.is_premium,u.is_bot,u.role,u.version,CASE WHEN b.user_id IS NULL THEN FALSE ELSE TRUE END AS blocked FROM seen_users u LEFT JOIN blocked_users b ON u.agent_id=b.agent_id AND u.user_id=b.user_id WHERE 1=1"
 		keys = "agent_id,user_id"
 	case "tasks":
-		query = "SELECT * FROM scheduled_tasks WHERE 1=1"
+		query = `SELECT t.*,j.id AS last_job_id,j.status AS last_job_status,j.updated_at AS last_job_at,j.failure_class AS last_job_failure FROM scheduled_tasks t LEFT JOIN queue_jobs j ON j.id=(SELECT MAX(q.id) FROM queue_jobs q WHERE q.agent_id=t.agent_id AND q.bot_id=t.bot_id AND q.chat_id=t.chat_id AND substr(q.dedupe_key,1,length(t.id)+6)='task:' || t.id || ':') WHERE 1=1`
 		keys = "run_at,id"
 	case "deliveries":
 		query = "SELECT d.*,j.agent_id,j.bot_id,j.chat_id,j.thread_id,r.action AS resolution FROM outbound_deliveries d JOIN queue_jobs j ON j.id=d.job_id LEFT JOIN outcome_resolutions r ON r.job_id=d.job_id AND r.target=('delivery:' || CAST(d.part AS TEXT)) WHERE 1=1"
@@ -64,7 +76,7 @@ func (a *AgentStore) AdminPage(ctx context.Context, kind, cursor string, limit i
 		keys = "job_id,step"
 		descending = true
 	case "jobs":
-		query = "SELECT id,agent_id,bot_id,chat_id,thread_id,kind,status,attempts,max_attempts,failure_class,phase,payload,created_at,updated_at,lease_until,EXISTS(SELECT 1 FROM queue_paused_scopes p WHERE p.agent_id=queue_jobs.agent_id AND p.bot_id=queue_jobs.bot_id AND p.chat_id=queue_jobs.chat_id) AS scope_paused FROM queue_jobs WHERE 1=1"
+		query = "SELECT id,agent_id,bot_id,chat_id,thread_id,kind,status,attempts,max_attempts,failure_class,phase,payload,created_at,updated_at,lease_until,(SELECT title FROM chat_directory c WHERE c.agent_id=queue_jobs.agent_id AND c.bot_id=queue_jobs.bot_id AND c.chat_id=queue_jobs.chat_id) AS chat_title,EXISTS(SELECT 1 FROM queue_paused_scopes p WHERE p.agent_id=queue_jobs.agent_id AND p.bot_id=queue_jobs.bot_id AND p.chat_id=queue_jobs.chat_id) AS scope_paused FROM queue_jobs WHERE 1=1"
 		keys = "id"
 		descending = true
 	case "history":
@@ -84,11 +96,63 @@ func (a *AgentStore) AdminPage(ctx context.Context, kind, cursor string, limit i
 	}
 	// Wrapping gives joined queries unambiguous key names.
 	query = "SELECT * FROM (" + query + ") AS page_rows WHERE 1=1"
+	if kind == "jobs" && filter.Kind != "" {
+		query += " AND kind=?"
+		args = append(args, filter.Kind)
+	}
+	if filter.Status != "" {
+		switch kind {
+		case "jobs":
+			query += " AND status=?"
+			args = append(args, filter.Status)
+		case "tools", "deliveries":
+			query += " AND state=?"
+			args = append(args, filter.Status)
+		case "audit":
+			if filter.Status == "failed" {
+				query += " AND status>=400"
+			} else if filter.Status == "completed" {
+				query += " AND status<400"
+			}
+		}
+	}
+	if kind == "users" {
+		if filter.ActorType == "human" {
+			query += " AND is_bot=FALSE"
+		} else if filter.ActorType == "bot" {
+			query += " AND is_bot=TRUE"
+		}
+	}
+	if filter.Query != "" {
+		var columns []string
+		switch kind {
+		case "users":
+			columns = []string{"name", "username", "user_id"}
+		case "audit":
+			columns = []string{"operation", "subject", "request"}
+		case "deliveries":
+			columns = []string{"text", "chat_id", "bot_id", "job_id"}
+		case "tools":
+			columns = []string{"request", "result", "chat_id", "job_id"}
+		}
+		if len(columns) > 0 {
+			parts := []string{}
+			for _, column := range columns {
+				parts = append(parts, "LOWER(CAST("+column+" AS TEXT)) LIKE ?")
+				args = append(args, "%"+strings.ToLower(filter.Query)+"%")
+			}
+			query += " AND (" + strings.Join(parts, " OR ") + ")"
+		}
+	}
+	if kind == "tasks" && scope.Valid() {
+		query += " AND agent_id=? AND bot_id=? AND chat_id=? AND thread_id=?"
+		args = append(args, scope.AgentID, scope.BotID, scope.ChatID, scope.ThreadID)
+	}
 	columns := strings.Split(keys, ",")
 	if cursor != "" {
 		raw, err := base64.RawURLEncoding.DecodeString(cursor)
 		var c pageCursor
-		if err != nil || json.Unmarshal(raw, &c) != nil || c.Kind != kind || c.Scope != scope || len(c.Values) != len(columns) {
+		if err != nil || json.Unmarshal(raw, &c) != nil || c.Kind != kind || c.Scope != scope || c.Filter != filter || len(c.Values) != len(columns) {
 			return result, errors.New("invalid cursor")
 		}
 		op := ">"
@@ -128,7 +192,7 @@ func (a *AgentStore) AdminPage(ctx context.Context, kind, cursor string, limit i
 		for _, col := range columns {
 			values = append(values, fmt.Sprint(last[col]))
 		}
-		raw, _ := json.Marshal(pageCursor{kind, scope, values})
+		raw, _ := json.Marshal(pageCursor{Kind: kind, Scope: scope, Values: values, Filter: filter})
 		result.Next = base64.RawURLEncoding.EncodeToString(raw)
 	}
 	// Page by conversations, then include every bot scope for those conversations.

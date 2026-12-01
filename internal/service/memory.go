@@ -36,6 +36,7 @@ var reviewTool = llm.Tool{Type: "function", Function: llm.ToolFunction{Name: too
 	Parameters: json.RawMessage(fmt.Sprintf(`{"type":"object","additionalProperties":false,"properties":{
 "operations":{"type":"array","maxItems":8,"description":"Operations to apply to the behaviour correction list. Use 'add' for new rules; use 'replace', 'merge', or 'remove' to consolidate when the list is near its 10-rule limit.","items":{"type":"object","additionalProperties":false,"properties":{
 "action":{"type":"string","enum":["add","replace","merge","remove"],"description":"'add': propose a new rule; 'replace': update the rule with the given id; 'merge': replace the rules at the given ids with one consolidated rule; 'remove': disable the rule at the given id"},
+"source_message_id":{"type":"integer","description":"Telegram message_id from Recent messages that supports this change. Omit if based only on long-term memory; never invent an ID."},
 "id":{"type":"integer","description":"Target rule ID (required for replace/remove)"},
 "ids":{"type":"array","items":{"type":"integer"},"description":"Rule IDs to merge into one (required for merge, at least 2)"},
 "text":{"type":"string","maxLength":%d,"description":"New rule text, short imperative (required for add/replace/merge), e.g. 'Reply only in Russian to this user'"},

@@ -894,6 +894,16 @@ func (e *Engine) ReviewBehavior(ctx context.Context, job queue.Job) error {
 	if err != nil {
 		return queue.WithPhase(err, "review")
 	}
+	// Only retain evidence actually presented to this review, never a guessed ID.
+	validSources := map[int64]bool{}
+	for _, message := range history.Messages {
+		validSources[message.MessageID] = true
+	}
+	for i := range proposals {
+		if !validSources[proposals[i].SourceMessageID] {
+			proposals[i].SourceMessageID = 0
+		}
+	}
 	if err := e.proposeCorrections(ctx, job, proposals); err != nil {
 		return err
 	}

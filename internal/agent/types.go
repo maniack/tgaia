@@ -178,8 +178,8 @@ type ChatBehavior struct {
 	AllowSkip bool `json:"allow_skip"`
 	// AutoApproveCorrections applies the bot's own behaviour corrections in
 	// this chat without an operator's review.
-	AutoApproveCorrections bool   `json:"auto_approve_corrections"`
-	Version                int64  `json:"version"`
+	AutoApproveCorrections bool  `json:"auto_approve_corrections"`
+	Version                int64 `json:"version"`
 	// Kind is the Telegram chat type: "private", "group", "supergroup", "channel".
 	Kind string `json:"kind,omitempty"`
 }
@@ -341,25 +341,28 @@ type CallbackResult struct {
 // ReviewOperation is one instruction from the behaviour reviewer.
 // Action is one of "add", "replace", "merge", "remove".
 type ReviewOperation struct {
-	Action string  `json:"action"`
-	ID     int64   `json:"id,omitempty"`
-	IDs    []int64 `json:"ids,omitempty"`
-	Text   string  `json:"text,omitempty"`
-	Reason string  `json:"reason"`
+	SourceMessageID int64   `json:"source_message_id,omitempty"`
+	Action          string  `json:"action"`
+	ID              int64   `json:"id,omitempty"`
+	IDs             []int64 `json:"ids,omitempty"`
+	Text            string  `json:"text,omitempty"`
+	Reason          string  `json:"reason"`
 }
 
 // Correction is a behaviour change for one bot in one chat, proposed by the
 // bot itself during memory compaction. Only approved corrections reach the
 // bot's context; an operator approves them or enables auto-approval.
 type Correction struct {
-	ID        int64  `json:"id"`
-	AgentID   string `json:"agent_id"`
-	BotID     int64  `json:"bot_id"`
-	ChatID    int64  `json:"chat_id"`
-	Text      string `json:"text"`
-	Reason    string `json:"reason"`
-	Status    string `json:"status"`
-	CreatedAt int64  `json:"created_at"`
-	UpdatedAt int64  `json:"updated_at"`
-	Version   int64  `json:"version"`
+	SourceMessageID int64  `json:"source_message_id"`
+	SourceThreadID  int64  `json:"source_thread_id"`
+	ID              int64  `json:"id"`
+	AgentID         string `json:"agent_id"`
+	BotID           int64  `json:"bot_id"`
+	ChatID          int64  `json:"chat_id"`
+	Text            string `json:"text"`
+	Reason          string `json:"reason"`
+	Status          string `json:"status"`
+	CreatedAt       int64  `json:"created_at"`
+	UpdatedAt       int64  `json:"updated_at"`
+	Version         int64  `json:"version"`
 }
