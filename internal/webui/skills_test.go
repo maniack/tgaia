@@ -171,3 +171,15 @@ func TestDemoMessageCarriesTelegramProfileAndReplyTarget(t *testing.T) {
 		t.Fatalf("demo profile was not persisted: %+v %v", profile, err)
 	}
 }
+
+func TestBotScopeLabelsExcludeSecretsAndOtherAgents(t *testing.T) {
+	server := &Server{Config: config.App{AgentID: "test", Bots: []config.Bot{{ID: 1, Name: "alias", DisplayName: "Assistant", Username: "assistant_bot", Token: config.NewSecret("private-token")}}}}
+	rows := []map[string]any{{"agent_id": "test", "bot_id": int64(1)}, {"agent_id": "other", "bot_id": int64(1)}}
+	server.labelBotScopes(rows)
+	if rows[0]["bot_name"] != "Assistant" || rows[0]["bot_username"] != "assistant_bot" || len(rows[0]) != 4 {
+		t.Fatalf("unexpected public identity: %v", rows[0])
+	}
+	if len(rows[1]) != 2 {
+		t.Fatal("label leaked across agents")
+	}
+}

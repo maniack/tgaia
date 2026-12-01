@@ -168,3 +168,47 @@ func TestAdminConversationListUsesForumState(t *testing.T) {
 		})
 	}
 }
+
+func TestConversationPaginationKeepsBotScopesTogether(t *testing.T) {
+	for _, driver := range []config.Driver{config.SQLite, config.Postgres} {
+		t.Run(string(driver), func(t *testing.T) {
+			db, _ := databasesAtVersion(t, driver, 40)
+			ctx := context.Background()
+			if _, err := db.Bots().Register(ctx, "test", 4, "SECOND_TOKEN"); err != nil {
+				t.Fatal(err)
+			}
+			botIDs := []int64{1, 4}
+			for _, botID := range botIDs {
+				for _, chatID := range []int64{100, 200, 300} {
+					sc := chat.Scope{AgentID: "test", BotID: botID, ChatID: chatID}
+					if err := db.Agent().Accept(ctx, agent.Incoming{Scope: sc, UpdateID: chatID, MessageID: chatID, UserID: 7, Text: fmt.Sprintf("bot %d", botID), SentAt: time.Now()}); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			cursor := ""
+			for _, chatID := range []int64{100, 200, 300} {
+				page, err := db.Agent().AdminPage(ctx, "chats", cursor, 1, chat.Scope{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(page.Items) != 2 {
+					t.Fatalf("expected both bots on one page, got %v", page.Items)
+				}
+				for i, row := range page.Items {
+					if fmt.Sprint(row["chat_id"]) != fmt.Sprint(chatID) || fmt.Sprint(row["bot_id"]) != fmt.Sprint(botIDs[i]) {
+						t.Fatalf("wrong scope: %v", row)
+					}
+					history, err := db.Agent().AdminPage(ctx, "history", "", 10, chat.Scope{AgentID: "test", BotID: botIDs[i], ChatID: chatID})
+					if err != nil || len(history.Items) != 1 || history.Items[0]["text"] != fmt.Sprintf("bot %d", botIDs[i]) {
+						t.Fatalf("mixed history: %v, %v", history, err)
+					}
+				}
+				if (chatID == 300) != (page.Next == "") {
+					t.Fatalf("wrong end of pagination: %v", page)
+				}
+				cursor = page.Next
+			}
+		})
+	}
+}

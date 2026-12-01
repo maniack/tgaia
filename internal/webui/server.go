@@ -100,7 +100,7 @@ func (s *Server) Handler() http.Handler {
 		})
 		r.Get("/assets/{name}", func(w http.ResponseWriter, r *http.Request) {
 			name := chi.URLParam(r, "name")
-			if name != "app.js" && name != "style.css" {
+			if name != "app.js" && name != "conversations.js" && name != "style.css" {
 				http.NotFound(w, r)
 				return
 			}
@@ -114,7 +114,7 @@ func (s *Server) Handler() http.Handler {
 			} else {
 				w.Header().Set("Content-Type", "text/css")
 			}
-			// #nosec G705 -- name is an explicit two-value allowlist and data comes
+			// #nosec G705 -- name is an explicit asset allowlist and data comes
 			// from the compile-time embedded filesystem, never from request input.
 			_, _ = w.Write(data)
 		})
@@ -934,7 +934,30 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 		result(w, err)
 		return
 	}
+	if kind := chi.URLParam(r, "kind"); kind == "bots" || kind == "chats" {
+		s.labelBotScopes(page.Items)
+	}
 	send(w, page)
+}
+
+// Publish only presentation fields, never bot credentials or runtime secrets.
+func (s *Server) labelBotScopes(rows []map[string]any) {
+	for _, row := range rows {
+		if fmt.Sprint(row["agent_id"]) != s.Config.AgentID {
+			continue
+		}
+		for _, bot := range s.Config.Bots {
+			if fmt.Sprint(row["bot_id"]) != strconv.FormatInt(bot.ID, 10) {
+				continue
+			}
+			name := bot.DisplayName
+			if name == "" {
+				name = bot.Name
+			}
+			row["bot_name"], row["bot_username"] = name, bot.Username
+			break
+		}
+	}
 }
 func (s *Server) resolveOutcome(w http.ResponseWriter, r *http.Request) {
 	var in storage.Resolution

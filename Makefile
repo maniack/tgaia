@@ -4,12 +4,13 @@ GO ?= go
 BINARY ?= bin/tgaia
 TEST_ARGS ?=
 
-.PHONY: help build test test-race vet check
+.PHONY: help build test test-race test-webui vet check
 
 help:
 	@printf '%s\n' \
 	  'make build      Build the binary (default: bin/tgaia, CGO disabled)' \
-	  'make test       Run all tests (CGO disabled)' \
+	  'make test       Run all Go tests (CGO disabled)' \
+	  'make test-webui Run browser-independent UI tests (Node.js 18+)' \
 	  'make test-race  Run all tests with the race detector (requires C compiler)' \
 	  'make vet        Run go vet' \
 	  'make check      Run tests and go vet' \
@@ -29,3 +30,6 @@ vet:
 	CGO_ENABLED=0 $(GO) vet ./...
 
 check: test vet
+
+test-webui:
+	node --test internal/webui/tests/*.test.cjs

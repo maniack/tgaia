@@ -68,7 +68,7 @@ const params=s=>new URLSearchParams({agent_id:s.agent_id,bot_id:s.bot_id,chat_id
 // Sheets (native <dialog>) and alerts replace inline forms and window.confirm/prompt.
 function sheet(id,open){const d=$(id);if(open){if(!d.open)d.showModal()}else if(d.open)d.close()}
 document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>sheet(b.dataset.close,false));
-function ask({title,message,ok='OK',destructive=false,input=null}){return new Promise(resolve=>{const d=$('alert');$('alert-title').textContent=title;$('alert-message').textContent=message||'';$('alert-message').hidden=!message;const field=$('alert-input');field.hidden=input===null;field.value=input||'';const okBtn=$('alert-ok');okBtn.textContent=ok;okBtn.className=destructive?'destructive-text':'';const done=v=>{d.removeEventListener('close',onClose);d.close();resolve(v)};const onClose=()=>{d.removeEventListener('close',onClose);resolve(null)};okBtn.onclick=()=>done(input===null?true:field.value);$('alert-cancel').onclick=()=>done(null);d.addEventListener('close',onClose);d.showModal();(input===null?okBtn:field).focus()})}
+function ask({title,message,ok='OK',destructive=false,input=null}){return new Promise(resolve=>{const d=$('alert');$('alert-title').textContent=title;$('alert-message').textContent=message||'';$('alert-message').hidden=!message;const field=$('alert-input');field.hidden=input===null;field.value=input||'';const okBtn=$('alert-ok');okBtn.textContent=ok;okBtn.className=destructive?'destructive-text':'';const done=v=>{d.removeEventListener('close',onClose);d.close();resolve(v)};const onClose=()=>{d.removeEventListener('close',onClose);resolve(null)};okBtn.onclick=()=>done(input===null?true:field.value);$('alert-cancel').onclick=()=>done(null);d.addEventListener('close',onClose);d.showModal();(input===null?(destructive?$('alert-cancel'):okBtn):field).focus()})}
 const confirmAsync=(title,message,ok='Delete')=>ask({title,message,ok,destructive:true});
 
 
@@ -92,9 +92,8 @@ const workspaces = {
  conversations: {title: 'Conversations', tabs: [['conversations', 'Messages'], ['chat-settings', 'Reply rules']]},
  tasks: {title: 'Scheduled tasks', tabs: []},
  instructions: {title: 'Agent context', tabs: [['instructions', 'Instructions'], ['behaviour', 'Corrections'], ['knowledge', 'Conversation memory'], ['profiles', 'People'], ['shared', 'Shared knowledge'], ['bot-profiles', 'Bot identity']]},
- people: {title: 'Users & access', tabs: []},
  mcp: {title: 'Tools & files', tabs: [['mcp', 'Integrations'], ['skills', 'Skills'], ['files', 'Virtual files'], ['tool-limits', 'Tool limits']]},
- settings: {title: 'System', tabs: [['settings', 'Runtime'], ['capabilities', 'Components'], ['jobs', 'Jobs'], ['outgoing', 'Deliveries'], ['outcomes', 'Tool calls'], ['audit', 'Audit log']]},
+ settings: {title: 'System', tabs: [['settings', 'Runtime'], ['people', 'Users & access'], ['capabilities', 'Components'], ['jobs', 'Jobs'], ['outgoing', 'Deliveries'], ['outcomes', 'Tool calls'], ['audit', 'Audit log']]},
 };
 const descriptions = {
  status: 'Activity and issues that need your attention.',
@@ -104,7 +103,7 @@ const descriptions = {
  instructions: 'The instructions used by each bot for its next job.',
  behaviour: 'Review learned corrections and manage active rules.',
  knowledge: 'Long-term memory and facts from a selected conversation.',
- profiles: 'Facts and preferences remembered about people. Permissions are managed in Users & access.',
+ profiles: 'Facts and preferences remembered about people. Permissions are managed in System → Users & access.',
  shared: 'Reference knowledge shared by every bot of the selected agent.',
  'bot-profiles': 'Bot identity and avatar descriptions included in its context.',
  people: 'Roles and blocks apply across every bot and chat of the agent.',
@@ -131,6 +130,11 @@ function savedTab() {
 function renderSectionNav(name) {
  const group = navGroup(name), nav = $('section-nav'), tabs = workspaces[group].tabs;
  nav.hidden = !tabs.length;
+ nav.classList.toggle('many-sections', tabs.length > 3);
+ $('section-picker-control').hidden = tabs.length <= 3;
+ $('section-picker').setAttribute('aria-label', workspaces[group].title + ' section');
+ syncOptions($('section-picker'), tabs, name);
+ $('section-picker').value = name;
  nav.setAttribute('aria-label', workspaces[group].title);
  const nodes = tabs.map(([route, label]) => {
   const b = button(label, () => tab(route));
@@ -141,10 +145,19 @@ function renderSectionNav(name) {
  });
  nav.replaceChildren(...nodes);
 }
+$('skip-content').onclick = () => $('heading').focus();
+$('jobs-clear').onclick = () => { $('jobs-kind').value = ''; $('jobs-status').value = ''; renderJobs(snapshot?.data.jobs || []); };
+$('behaviour-clear').onclick = () => { $('behaviour-chat-filter').value = ''; $('behaviour-status-filter').value = ''; renderBehaviour(); };
+$('section-picker').onchange = () => tab($('section-picker').value);
+function workspaceRoute(group) {
+ try { const route = localStorage.getItem('workspace-route/' + group); if (titles[route] && navGroup(route) === group) return route; } catch {}
+ return group;
+}
 function tab(name) {
  if (!titles[name]) name = 'status';
+ const previous = activeTabName;
  activeTabName = name;
- try { localStorage.setItem('active-tab', name); } catch {}
+ try { localStorage.setItem('active-tab', name); localStorage.setItem('workspace-route/' + navGroup(name), name); } catch {}
  const group = navGroup(name);
  document.body.classList.toggle('chat-open', name === 'conversations' && !!selected);
  document.querySelectorAll('.view').forEach(e => e.hidden = e.id !== name);
@@ -153,12 +166,16 @@ function tab(name) {
   e.classList.toggle('selected', active);
   e.setAttribute('aria-current', active ? 'page' : 'false');
  });
- $('more-nav').classList.toggle('selected', ['people', 'mcp', 'settings'].includes(group));
+ $('more-nav').classList.toggle('selected', ['mcp', 'settings'].includes(group));
  renderSectionNav(name);
  [$('heading').textContent, $('subtitle').textContent] = titles[name];
  document.title = `${titles[name][0]} · tgaia`;
- if (location.hash !== '#' + name) history.replaceState(null, '', '#' + name);
+ if (location.hash !== '#' + name) {
+  if (previous) history.pushState(null, '', '#' + name);
+  else history.replaceState(null, '', '#' + name);
+ }
  window.scrollTo({top: 0});
+ if (previous && previous !== name && document.activeElement?.id !== 'section-picker') $('heading').focus({preventScroll: true});
  if (name === 'mcp') act(loadMCP)();
  if (name === 'settings') act(loadSettings)();
  if (name === 'instructions') act(loadBotPrompt)();
@@ -206,13 +223,51 @@ async function refreshVisible(){
 }
 function botLabel(scope) {
  const b = (snapshot?.data.bots || []).find(b => b.agent_id === scope.agent_id && String(b.bot_id) === String(scope.bot_id));
- return b?.username ? '@' + b.username : b?.name || `Bot ${scope.bot_id}`;
+ return ConversationModel.label({...b, ...scope});
 }
+const conversationKey = ConversationModel.key;
+function rememberedBot(key) { try { return localStorage.getItem('conversation-bot/' + key); } catch { return null; } }
+async function selectConversation(scope) {
+ if (!scope) return;
+ selected = scope;
+ try { localStorage.setItem('conversation-bot/' + conversationKey(scope), String(scope.bot_id)); } catch {}
+ historyCursor = ''; historyStack = []; historyNext = '';
+ $('history').replaceChildren(element('p', 'Loading messages…', 'empty'));
+ renderHistoryPager();
+ document.body.classList.add('chat-open');
+ render();
+ await loadContext();
+}
+function renderConversationBot() {
+ const peers = selected ? (snapshot?.data.chats || []).filter(c => conversationKey(c) === conversationKey(selected)) : [];
+ $('conversation-bot-control').hidden = peers.length < 2;
+ syncOptions($('conversation-bot'), peers.map(c => [String(c.bot_id), botLabel(c) + (c.blocked ? ' · Blocked' : '')]), selected ? String(selected.bot_id) : undefined);
+ if (selected) $('conversation-bot').value = String(selected.bot_id);
+}
+$('conversation-bot').onchange = act(async () => {
+ const peers = (snapshot?.data.chats || []).filter(c => selected && conversationKey(c) === conversationKey(selected));
+ await selectConversation(ConversationModel.choose(peers, $('conversation-bot').value));
+});
 const initials=t=>{const s=String(t||'?').trim();return s.startsWith('-')?'#':(s[0]||'?').toUpperCase()};
 function render(){
  const d=snapshot.data,chats=d.chats||[],bots=d.bots||[],users=d.users||[],filter=$('chat-search').value.trim().toLowerCase();
- const shown=chats.filter(c=>!filter||`${c.title||''} ${c.chat_id} ${c.bot_id} ${c.kind||''}`.toLowerCase().includes(filter));
- const chatNodes=shown.map(chat=>{const active=!!selected&&scopeKey(selected)===scopeKey(chat),box=element('button',undefined,'chat'+(active?' selected':''));box.type='button';const av=element('span',initials(chat.title||chat.chat_id),'avatar');av.dataset.kind=chat.kind||'';const main=element('div',undefined,'chat-main'),title=element('div',undefined,'chat-title');title.append(element('span',chat.title||String(chat.chat_id)));if(chat.blocked)title.append(badge('Blocked',true));const kind=chat.kind==='private'?'Direct message':chat.kind==='supergroup'?'Group':chat.kind||'Conversation',subtitle=chat.thread_id?`Topic ${chat.thread_id} · ${kind} · Chat ${chat.chat_id}`:`${botLabel(chat)} · ${kind}`;main.append(title,element('div',subtitle,'chat-sub'));box.append(av,main);box.onclick=act(async()=>{selected=chat;historyCursor='';historyStack=[];document.body.classList.add('chat-open');render();await loadContext()});return keyed(box,'chat/'+scopeKey(chat),{chat,active})});
+ const groups = ConversationModel.group(chats);
+ const shown = groups.filter(g => !filter || g.scopes.some(c => `${c.title || ''} ${c.chat_id} ${c.bot_id} ${c.kind || ''} ${botLabel(c)}`.toLowerCase().includes(filter)));
+ const chatNodes = shown.map(group => {
+  const active = !!selected && conversationKey(selected) === group.key;
+  const chat = ConversationModel.choose(group.scopes, active ? selected.bot_id : rememberedBot(group.key));
+  const box = element('button', undefined, 'chat' + (active ? ' selected' : '')); box.type = 'button';
+  const av = element('span', initials(chat.title || chat.chat_id), 'avatar'); av.dataset.kind = chat.kind || '';
+  const main = element('div', undefined, 'chat-main'), title = element('div', undefined, 'chat-title');
+  title.append(element('span', chat.title || String(chat.chat_id)));
+  const blocked = group.scopes.filter(c => c.blocked).length;
+  if (blocked) title.append(badge(blocked === group.scopes.length ? 'Blocked' : 'Partly blocked', true));
+  const kind = chat.kind === 'private' ? 'Direct message' : ['group', 'supergroup'].includes(chat.kind) ? 'Group' : 'Conversation';
+  const subtitle = `${kind}${chat.thread_id ? ' · Topic ' + chat.thread_id : ''} · ${group.scopes.length === 1 ? botLabel(chat) : group.scopes.length + ' bots'}`;
+  main.append(title, element('div', subtitle, 'chat-sub')); box.append(av, main);
+  box.onclick = act(() => selectConversation(chat));
+  return keyed(box, 'conversation/' + group.key, {scopes: group.scopes, active, bot: chat.bot_id, subtitle});
+ });
  reconcile($('chat-list'),chatNodes,!chats.length?(snapshot.mock_telegram?'No conversations yet. Send a local test event to start one.':'No conversations yet. They appear after the first message to a connected bot.'):'No conversations match the search.');
  $('demo-open').hidden=!snapshot.mock_telegram;
  const botOptions=bots.map(b=>[String(b.bot_id),`${b.agent_id} / bot ${b.bot_id}`]),botScopeOptions=bots.map(b=>[`${b.agent_id}/${b.bot_id}`,`${botLabel(b)} · ${b.agent_id}`]);syncOptions($('demo-bot'),botOptions);syncOptions($('bot-prompt-scope'),botScopeOptions);syncOptions($('skill-bot'),botScopeOptions);syncOptions($('limits-bot'),botScopeOptions);
@@ -221,6 +276,7 @@ function render(){
  const userOptions=users.map(u=>[String(u.user_id),`${u.name||u.username||'User'}${u.username?' · @'+u.username:''}`]);syncOptions($('task-user'),userOptions);
  const agents=[...new Set(bots.map(b=>b.agent_id))];syncOptions($('knowledge-agent'),agents.map(a=>[a,a]));if(behaviourData.length)renderBehaviour();
  if(selected){const current=chats.find(c=>scopeKey(c)===scopeKey(selected));if(current)selected=current;renderScopeActions()}
+ renderConversationBot();
  renderTasks(d.tasks||[]);renderPeople(users);renderDeliveries(d.deliveries||[]);renderDead(d.dead||[]);$('queue-status').textContent=(d.queue||[]).map(q=>`${q.status}: ${q.count}`).join(' · ')||'Queue is empty';
 }
 function renderScopeActions(){const box=$('scope-actions');if(!selected){box.replaceChildren();return}const chat=selected,key='conversation-actions/'+scopeKey(chat),signature=JSON.stringify({key,blocked:chat.blocked});if(box.firstElementChild?.dataset.uiSignature===signature)return;const menu=actionMenu('Conversation actions',[{label:'Reply rules',action:()=>tab('chat-settings')},{label:'Conversation memory',action:()=>{$('memory-scope').value=scopeKey(chat);tab('knowledge')}},{label:chat.blocked?'Unblock conversation':'Block conversation',danger:!chat.blocked,action:async()=>{if(!chat.blocked&&!(await confirmAsync('Block this conversation?','The bot will stop replying here until it is unblocked. Pending tasks are paused.','Block')))return;await api('/api/chat-block','POST',{agent_id:chat.agent_id,bot_id:chat.bot_id,chat_id:chat.chat_id,blocked:!chat.blocked});await refresh()}}]);menu.dataset.uiKey=key;menu.dataset.uiSignature=signature;box.replaceChildren(menu)}
@@ -228,11 +284,11 @@ const deliveryState=item=>item.resolution==='confirm'?'Verified':item.resolution
 function conversationDeliveryIndicator(item){if(item.state==='sent'&&!item.resolution){const checks=element('span','✓✓','delivery-checks');checks.setAttribute('aria-label','Sent');checks.title='Sent';return checks}return badge(deliveryState(item),!item.resolution&&item.state!=='sent')}
 function deliveryMenu(item){if(!item)return null;const actions=[];if(!item.resolution&&['sending','uncertain'].includes(item.state))actions.push({label:'Resolve delivery',action:()=>resolveOutcome(item,'delivery:'+item.part)});if(item.message_id&&item.state==='sent'){actions.push({label:'Edit message',action:async()=>{const text=await ask({title:'Edit message',message:'The new text replaces this message in Telegram.',ok:'Queue edit',input:item.text});if(text){await api('/api/message-action','POST',{agent_id:item.agent_id,bot_id:item.bot_id,chat_id:item.chat_id,thread_id:item.thread_id||0,message_id:item.message_id,action:'edit',text});notice('Edit queued.')}}},{label:'Delete message',danger:true,action:async()=>{if(await confirmAsync('Delete this message?','It will be removed from the Telegram chat for everyone.','Delete')){await api('/api/message-action','POST',{agent_id:item.agent_id,bot_id:item.bot_id,chat_id:item.chat_id,thread_id:item.thread_id||0,message_id:item.message_id,action:'delete',text:''});notice('Deletion queued.')}}})}return actions.length?actionMenu('Message actions',actions):null}
 async function loadContext(preservePosition=false){
- if(!selected)return;const requestedScope=scopeKey(selected),requestedCursor=historyCursor,h1=$('scope-heading'),meta=selected.thread_id?`Topic ${selected.thread_id} · Bot ${selected.bot_id}`:`${selected.kind==='private'?'Direct message':'Group'} · Bot ${selected.bot_id}`;
+ if(!selected)return;const requestedScope=scopeKey(selected),requestedCursor=historyCursor,h1=$('scope-heading'),meta=selected.thread_id?`Topic ${selected.thread_id} · ${botLabel(selected)}`:`${selected.kind==='private'?'Direct message':'Group'} · ${botLabel(selected)}`;
  const headingSignature=`${selected.title}|${meta}`;if(h1.dataset.uiSignature!==headingSignature){h1.replaceChildren(element('span',selected.title||String(selected.chat_id)),element('small',meta));h1.dataset.uiSignature=headingSignature}renderScopeActions();
  const [d,h]=await Promise.all([api('/api/context?'+params(selected)),api('/api/lists/history?'+params(selected)+'&limit=50&cursor='+encodeURIComponent(historyCursor))]);if(!selected||scopeKey(selected)!==requestedScope||historyCursor!==requestedCursor)return;
  const hist=$('history'),mobile=matchMedia('(max-width: 820px)').matches,scroll={top:hist.scrollTop,atBottom:hist.scrollHeight-hist.clientHeight-hist.scrollTop<24,windowY:window.scrollY,windowAtBottom:window.innerHeight+window.scrollY>=document.documentElement.scrollHeight-24};d.Messages=(h.items||[]).reverse();historyNext=h.next_cursor;renderHistoryPager();
- const deliveries=(snapshot.data.deliveries||[]).filter(x=>String(x.bot_id)===String(selected.bot_id)&&String(x.chat_id)===String(selected.chat_id)&&(selected.is_forum?String(x.thread_id||0)===String(selected.thread_id||0):true)),delivered=new Set(),nodes=[];
+ const deliveries=(snapshot.data.deliveries||[]).filter(x=>x.agent_id===selected.agent_id&&String(x.bot_id)===String(selected.bot_id)&&String(x.chat_id)===String(selected.chat_id)&&(selected.is_forum?String(x.thread_id||0)===String(selected.thread_id||0):true)),delivered=new Set(),nodes=[];
  for(const m of d.Messages||[]){const delivery=m.role==='assistant'?deliveries.find(x=>x.message_id&&String(x.message_id)===String(m.message_id)):null;if(delivery)delivered.add(`${delivery.job_id}/${delivery.part}`);const box=element('div',undefined,'message '+m.role),who=m.role==='assistant'?'Bot':m.sender_chat_id?m.name||`Sender chat ${m.sender_chat_id}`:m.name||(m.username?'@'+m.username:`User ${m.user_id}`),sender=m.role==='assistant'?'':`${m.is_bot?' · bot':''}${m.sender_role&&m.sender_role!=='user'?' · '+m.sender_role:''}`,time=element('small',`${who}${sender} · ${fmtTime(m.sent_at)}`,'message-meta');if(delivery)time.append(conversationDeliveryIndicator(delivery));box.append(time,element('div',m.text,'message-body'));if(m.media_text){const media=element('details',undefined,'media-description');media.append(element('summary','Image description'),element('p',m.media_text));box.append(media)}const menu=deliveryMenu(delivery);if(menu)box.append(menu);nodes.push(keyed(box,`message/${m.role}/${m.message_id}`,{m,delivery}))}
  for(const item of deliveries){if(delivered.has(`${item.job_id}/${item.part}`)||item.state==='sent')continue;const box=element('div',undefined,'message assistant pending'),metaLine=element('small',fmtTime(item.updated_at||Date.now()),'message-meta');metaLine.append(badge(deliveryState(item),true));box.append(metaLine,element('div',item.text,'message-body'));const menu=deliveryMenu(item);if(menu)box.append(menu);nodes.push(keyed(box,`delivery/${item.job_id}/${item.part}`,item))}
  reconcile(hist,nodes,'No messages yet. New messages will appear here.');if(!nodes.length)return;if(!mobile)restoreScroll(hist,!preservePosition||scroll.atBottom?hist.scrollHeight:scroll.top);else if(!preservePosition)requestAnimationFrame(()=>hist.lastElementChild?.scrollIntoView({block:'end',behavior:'auto'}));else requestAnimationFrame(()=>window.scrollTo({top:scroll.windowAtBottom?document.documentElement.scrollHeight:scroll.windowY,behavior:'auto'}));
@@ -261,6 +317,7 @@ function jobDescription(item){
 }
 function renderJobs(items){
  const kind=$('jobs-kind').value,status=$('jobs-status').value;
+ $('jobs-clear').disabled = !kind && !status;
  const filtered=items.filter(i=>(!kind||i.kind===kind)&&(!status||i.status===status));
  const nodes=filtered.map(item=>{
   const row=element('tr');
@@ -318,7 +375,7 @@ const groupOf=name=>settingGroups[name]||settingGroups[name.split('.')[0]]||'Oth
 const settingLabel=name=>{const key=name.split('.').at(-1).replaceAll('_',' ');return key.charAt(0).toUpperCase()+key.slice(1)};
 const settingHint=name=>name==='limits.compaction_min_messages'?'Minimum new messages required before compaction.':name.includes('timeout')?'Maximum wait before the operation fails.':name.includes('bytes')?'Maximum allowed size in bytes.':name.includes('concurrency')?'Maximum number of simultaneous operations.':name.includes('model')?'Model identifier used by the configured provider.':name.includes('endpoint')?'Service endpoint URL.':name.includes('interval')||name.includes('window')||name.includes('poll')||name.includes('lease')?'Duration such as 30s, 5m or 1h.':name.includes('quota')||name.includes('calls_per')?'Usage limit; 0 disables the limit.':name.includes('rounds')||name.includes('messages')||name.includes('tokens')?'Maximum count for one operation.':'Advanced runtime value.';
 async function loadSettings(){const rows=(await api('/api/settings?scope='+$('settings-scope').value)).filter(s=>s.name!=='mcp.servers').sort((a,b)=>a.name.localeCompare(b.name));const filter=$('settings-search').value.trim().toLowerCase();const groups=new Map();for(const s of rows){const searchable=`${s.name} ${settingLabel(s.name)} ${settingHint(s.name)}`.toLowerCase();if(filter&&!searchable.includes(filter))continue;const g=groupOf(s.name);if(!groups.has(g))groups.set(g,[]);groups.get(g).push(s)}const nodes=[];
-for(const [group,items] of groups){const wrap=element('div',undefined,'settings-group');const title=element('div',undefined,'card-title');title.append(element('span',group),element('small',`${items.filter(s=>s.overridden).length} overridden`));const card=element('div',undefined,'card');for(const setting of items){const row=element('div',undefined,'setting');const name=element('div',settingLabel(setting.name),'name');name.append(element('small',settingHint(setting.name),'setting-help'),element('small',setting.name,'setting-key'));row.append(name);const value=element('div',setting.secret?'Protected value':`Current: ${setting.effective_value||'—'}`,'value');if(setting.overridden)value.append(badge('Override',false,'info'));row.append(value);const input=element('input');input.type=setting.secret?'password':'text';const initial=setting.secret?'':(setting.overridden?setting.override_value:setting.effective_value);input.value=initial;input.autocomplete='off';input.setAttribute('aria-label',setting.name);input.placeholder=setting.secret?'Enter replacement secret':'New value';row.append(input);const actions=element('div',undefined,'actions');const save=button('Save',async()=>{await api('/api/settings','POST',{scope:setting.scope,name:setting.name,value:input.value,version:setting.version});notice('Saved. Applying automatically…');await loadSettings()},'');save.hidden=true;input.oninput=()=>{const dirty=input.value!==initial;save.hidden=!dirty;row.classList.toggle('dirty',dirty)};input.onkeydown=e=>{if(e.key==='Enter'&&!save.hidden){e.preventDefault();save.click()}if(e.key==='Escape'){input.value=initial;input.oninput()}};actions.append(save);if(setting.overridden)actions.append(button('Reset',async()=>{if(!(await confirmAsync(`Reset ${settingLabel(setting.name)}?`,'The saved override is removed and the configured value applies.','Reset')))return;await api('/api/settings','DELETE',{scope:setting.scope,name:setting.name,version:setting.version});notice('Override removed. Applying configured value…');await loadSettings()}));row.append(actions);card.append(row)}wrap.append(title,card);nodes.push(keyed(wrap,'settings-group/'+group,items))}reconcile($('settings-list'),nodes,filter?'No settings match the search.':'No editable settings in this scope.')}
+for(const [group,items] of groups){const wrap=element('div',undefined,'settings-group');const title=element('div',undefined,'card-title');title.append(element('span',group),element('small',`${items.filter(s=>s.overridden).length} overridden`));const card=element('div',undefined,'card');for(const setting of items){const row=element('div',undefined,'setting');const name=element('label',settingLabel(setting.name),'name');name.append(element('small',settingHint(setting.name),'setting-help'),element('small',setting.name,'setting-key'));row.append(name);const value=element('div',setting.secret?'Protected value':`Current: ${setting.effective_value||'—'}`,'value');if(setting.overridden)value.append(badge('Override',false,'info'));row.append(value);const input=element('input');input.type=setting.secret?'password':'text';const initial=setting.secret?'':(setting.overridden?setting.override_value:setting.effective_value);input.value=initial;input.autocomplete='off';input.id='setting-input/'+setting.scope+'/'+setting.name;name.htmlFor=input.id;input.placeholder=setting.secret?'Enter replacement secret':'New value';row.append(input);const actions=element('div',undefined,'actions');const save=button('Save',async()=>{await api('/api/settings','POST',{scope:setting.scope,name:setting.name,value:input.value,version:setting.version});notice('Saved. Applying automatically…');await loadSettings()},'');save.hidden=true;input.oninput=()=>{const dirty=input.value!==initial;save.hidden=!dirty;row.classList.toggle('dirty',dirty)};input.onkeydown=e=>{if(e.key==='Enter'&&!save.hidden){e.preventDefault();save.click()}if(e.key==='Escape'){input.value=initial;input.oninput()}};actions.append(save);if(setting.overridden)actions.append(button('Reset',async()=>{if(!(await confirmAsync(`Reset ${settingLabel(setting.name)}?`,'The saved override is removed and the configured value applies.','Reset')))return;await api('/api/settings','DELETE',{scope:setting.scope,name:setting.name,version:setting.version});notice('Override removed. Applying configured value…');await loadSettings()}));row.append(actions);card.append(row)}wrap.append(title,card);nodes.push(keyed(wrap,'settings-group/'+group,items))}reconcile($('settings-list'),nodes,filter?'No settings match the search.':'No editable settings in this scope.')}
 let settingsSearchTimer;$('settings-search').oninput=()=>{clearTimeout(settingsSearchTimer);settingsSearchTimer=setTimeout(act(loadSettings),120)};
 $('chat-search').oninput=()=>{if(snapshot)render()};
 function updateBotPromptState(){const value=$('bot-prompt').value,dirty=value!==botPromptInitial;$('bot-prompt-state').textContent=dirty?'Unsaved changes':'Saved';$('bot-prompt-state').classList.toggle('dirty',dirty);$('bot-prompt-count').textContent=`${value.length.toLocaleString()} / 16,000`;$('prompt-save').disabled=!dirty}
@@ -344,8 +401,8 @@ function renderMemoryFacts(scope,memories){const nodes=(memories||[]).map(m=>{co
 async function loadMemory(){const key=$('memory-scope').value;const scope=(snapshot?.data.chats||[]).find(c=>scopeKey(c)===key);if(!scope){$('memory-checkpoint').textContent='No conversation selected';$('memory-pending').textContent='';reconcile($('memory-lines'),[],'No conversation selected.');reconcile($('memory-facts'),[],'No conversation selected.');return}const data=await api('/api/context?'+params(scope));const summary=data.Summary||{};$('memory-checkpoint').textContent=summary.through_id?`Covers messages through ${summary.through_at?fmtTime(summary.through_at):'#'+summary.through_id}`:'No checkpoint yet';const pending=summary.pending_count||0;$('memory-pending').textContent=`${pending.toLocaleString()} recent message${pending===1?'':'s'} not in long-term memory`;const legacy=[summary.content||'',...(data.Episodes||[]).map(e=>e.content)].filter(Boolean).join('\n\n');renderMemoryLines(scope,data.Memory||[],legacy);renderMemoryFacts(scope,data.ExplicitMemories||[])}
 let behaviourData=[];
 async function loadBehaviour(){const bots=snapshot?.data.bots||[];const agentID=bots[0]?.agent_id||'';if(!agentID)return;behaviourData=await api('/api/corrections/all?agent_id='+encodeURIComponent(agentID));renderBehaviour()}
-function renderBehaviour(){const chats=snapshot?.data.chats||[];const chatFilter=$('behaviour-chat-filter').value,statusFilter=$('behaviour-status-filter').value;const chatKeys=new Set(chats.map(c=>chatBehaviorKey(c)));const chatOptions=[['','All chats'],...chats.filter((c,i,a)=>a.findIndex(x=>chatBehaviorKey(x)===chatBehaviorKey(c))===i).map(c=>[chatBehaviorKey(c),`${c.title||'Chat '+c.chat_id} · ${botLabel(c)}`])];syncOptions($('behaviour-chat-filter'),chatOptions,chatFilter);const filtered=behaviourData.filter(c=>{if(chatFilter&&chatBehaviorKey(c)!==chatFilter)return false;if(statusFilter&&c.status!==statusFilter)return false;return true});const pending=behaviourData.filter(c=>c.status==='pending').length;const navBadge=$('behaviour-badge');if(navBadge){navBadge.textContent=pending||'';navBadge.hidden=!pending;}const labels={pending:'Pending',approved:'Approved',disabled:'Disabled'};const nodes=filtered.map(c=>{const row=element('tr');const chatObj=chats.find(ch=>chatBehaviorKey(ch)===chatBehaviorKey(c));cell(row,compactText(c.text,160));cell(row,c.reason?compactText(c.reason,120):element('span','—'));cell(row,`${chatObj?.title||'Chat '+c.chat_id} · Bot ${c.bot_id}`);const statusTd=cell(row,'');statusTd.append(badge(labels[c.status]||c.status,c.status==='pending',c.status==='approved'?'info':''));cell(row,fmtTime(c.created_at));const actTd=element('td',undefined,'row-actions');const doAction=(action,cls)=>button(action==='approve'?'Approve':action==='disable'?'Disable':'Delete',async()=>{if(action==='delete'&&!(await confirmAsync('Delete this correction?','It will no longer be included in the bot’s context.','Delete')))return;await api('/api/corrections','POST',{agent_id:c.agent_id,bot_id:c.bot_id,chat_id:c.chat_id,id:c.id,version:c.version,action});notice('Correction updated.');await loadBehaviour()},cls||'quiet');if(c.status!=='approved')actTd.append(doAction('approve'));if(c.status!=='disabled')actTd.append(doAction('disable'));actTd.append(doAction('delete','destructive-text quiet'));row.append(actTd);return keyed(row,`bc/${c.id}`,c)});reconcile($('behaviour-list'),nodes,'No corrections match the selected filters.',6);labelTables()}
-document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{const dialog=b.closest('dialog');if(dialog?.open)dialog.close();tab(b.dataset.tab)});window.addEventListener('hashchange',()=>tab(location.hash.slice(1)||'status'));$('refresh').onclick=act(refreshVisible);$('new-task').onclick=()=>editTask(null);$('task-cancel').onclick=()=>sheet('task-sheet',false);$('knowledge-agent').onchange=act(loadKnowledge);$('knowledge-text').oninput=updateKnowledgeState;$('memory-scope').onchange=act(loadMemory);$('bot-prompt-scope').onchange=act(loadBotPrompt);$('bot-prompt').oninput=updateBotPromptState;$('chat-behavior-scope').onchange=act(async()=>{selected=(snapshot?.data.chats||[]).find(c=>chatBehaviorKey(c)===$('chat-behavior-scope').value);await loadChatBehavior();if(selected)await loadContext()});$('behaviour-chat-filter').onchange=renderBehaviour;$('behaviour-status-filter').onchange=renderBehaviour;$('demo-open').onclick=()=>{sheet('demo-sheet',true);$('demo-text').focus()};$('more-nav').onclick=()=>sheet('more-sheet',true);$('conversation-back').onclick=()=>{document.body.classList.remove('chat-open');$('chat-search').focus()};$('task-repeat').onchange=()=>{$('task-custom-row').hidden=$('task-repeat').value!=='custom'};
+function renderBehaviour(){const chats=snapshot?.data.chats||[];const chatFilter=$('behaviour-chat-filter').value,statusFilter=$('behaviour-status-filter').value;$('behaviour-clear').disabled=!chatFilter&&!statusFilter;const chatOptions=[['','All chats'],...chats.filter((c,i,a)=>a.findIndex(x=>chatBehaviorKey(x)===chatBehaviorKey(c))===i).map(c=>[chatBehaviorKey(c),`${c.title||'Chat '+c.chat_id} · ${botLabel(c)}`])];syncOptions($('behaviour-chat-filter'),chatOptions,chatFilter);const filtered=behaviourData.filter(c=>{if(chatFilter&&chatBehaviorKey(c)!==chatFilter)return false;if(statusFilter&&c.status!==statusFilter)return false;return true});const pending=behaviourData.filter(c=>c.status==='pending').length;const navBadge=$('behaviour-badge');if(navBadge){navBadge.textContent=pending||'';navBadge.hidden=!pending;}const labels={pending:'Pending',approved:'Approved',disabled:'Disabled'};const nodes=filtered.map(c=>{const row=element('tr');const chatObj=chats.find(ch=>chatBehaviorKey(ch)===chatBehaviorKey(c));cell(row,compactText(c.text,160));cell(row,c.reason?compactText(c.reason,120):element('span','—'));cell(row,`${chatObj?.title||'Chat '+c.chat_id} · Bot ${c.bot_id}`);const statusTd=cell(row,'');statusTd.append(badge(labels[c.status]||c.status,c.status==='pending',c.status==='approved'?'info':''));cell(row,fmtTime(c.created_at));const actTd=element('td',undefined,'row-actions');const doAction=(action,cls)=>button(action==='approve'?'Approve':action==='disable'?'Disable':'Delete',async()=>{if(action==='delete'&&!(await confirmAsync('Delete this correction?','It will no longer be included in the bot’s context.','Delete')))return;await api('/api/corrections','POST',{agent_id:c.agent_id,bot_id:c.bot_id,chat_id:c.chat_id,id:c.id,version:c.version,action});notice('Correction updated.');await loadBehaviour()},cls||'quiet');if(c.status!=='approved')actTd.append(doAction('approve'));if(c.status!=='disabled')actTd.append(doAction('disable'));actTd.append(doAction('delete','destructive-text quiet'));row.append(actTd);return keyed(row,`bc/${c.id}`,c)});reconcile($('behaviour-list'),nodes,'No corrections match the selected filters.',6);labelTables()}
+document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{const dialog=b.closest('dialog');if(dialog?.open)dialog.close();tab(b.closest('nav.primary,.more-links') ? workspaceRoute(b.dataset.tab) : b.dataset.tab)});window.addEventListener('hashchange',()=>tab(location.hash.slice(1)||'status'));$('refresh').onclick=act(refreshVisible);$('new-task').onclick=()=>editTask(null);$('task-cancel').onclick=()=>sheet('task-sheet',false);$('knowledge-agent').onchange=act(loadKnowledge);$('knowledge-text').oninput=updateKnowledgeState;$('memory-scope').onchange=act(loadMemory);$('bot-prompt-scope').onchange=act(loadBotPrompt);$('bot-prompt').oninput=updateBotPromptState;$('chat-behavior-scope').onchange=act(async()=>{selected=(snapshot?.data.chats||[]).find(c=>chatBehaviorKey(c)===$('chat-behavior-scope').value);await loadChatBehavior();if(selected)await loadContext()});$('behaviour-chat-filter').onchange=renderBehaviour;$('behaviour-status-filter').onchange=renderBehaviour;$('demo-open').onclick=()=>{sheet('demo-sheet',true);$('demo-text').focus()};$('more-nav').onclick=()=>sheet('more-sheet',true);$('conversation-back').onclick=()=>{document.body.classList.remove('chat-open');$('chat-search').focus()};$('task-repeat').onchange=()=>{$('task-custom-row').hidden=$('task-repeat').value!=='custom'};
 $('chat-corrections-link').onclick=async()=>{const key=$('chat-behavior-scope').value;tab('behaviour');await act(async()=>{await loadBehaviour();$('behaviour-chat-filter').value=key;renderBehaviour()})()};
 $('profile-back').onclick=()=>{$('people-profiles-panel').classList.remove('profile-open');$('profile-list').querySelector('button')?.focus()};
 $('demo-form').onsubmit=act(async()=>{await api('/api/demo-message','POST',{bot_id:Number($('demo-bot').value),chat_id:Number($('demo-chat').value),user_id:Number($('demo-user').value),name:$('demo-name').value,username:$('demo-username').value,language_code:$('demo-language').value,is_premium:$('demo-premium').checked,is_bot:$('demo-is-bot').checked,chat_type:$('demo-chat-type').value,reply_to_message_id:Number($('demo-reply').value)||0,text:$('demo-text').value});$('demo-text').value='';$('demo-reply').value='';sheet('demo-sheet',false);notice('Event saved. The worker will process it from the queue.');await refresh()});
@@ -448,11 +505,13 @@ function renderHistoryPager(){
 async function loadStatus(){
  const data=await api('/api/status'),a=data.activity||{};
  const health=$('status-health'),startedAt=data.runtime?.started_at,rev=data.revision||'',healthSignature=JSON.stringify({database:data.database,generated_at:data.generated_at,startedAt,rev});if(health.dataset.uiSignature!==healthSignature){const detail=`Database ${data.database} · started ${startedAt?fmtTime(startedAt):'—'}${rev?' · '+rev:''}`;health.replaceChildren(element('span',undefined,'status-dot'),element('strong','Application ready'),element('span',detail));health.dataset.uiSignature=healthSignature}
- const metrics=[['Bots',a.bots],['Conversations',a.chats],['People',a.users],['Messages',a.messages],['Remembered facts',a.remembered_facts],['Active tasks',a.active_tasks],['Uncertain sends',a.uncertain_deliveries],['Uncertain tools',a.uncertain_tools],['Last activity',a.last_activity_at?fmtTime(a.last_activity_at):'—']];
+ $('status-last-activity').textContent=a.last_activity_at?fmtTime(a.last_activity_at):'—';
+ const metrics=[['Bots',a.bots],['Conversations',a.chats],['People',a.users],['Messages',a.messages],['Remembered facts',a.remembered_facts],['Active tasks',a.active_tasks],['Uncertain sends',a.uncertain_deliveries],['Uncertain tools',a.uncertain_tools]];
  reconcile($('status-metrics'),metrics.map(([label,value])=>{const item=element('div',undefined,'status-metric');item.append(element('strong',String(value??0)),element('span',label));return keyed(item,'metric/'+label,{value})}));
  reconcile($('status-queue'),(a.queue||[]).map(item=>keyed(badge(`${item.status}: ${item.count}`,item.status==='dead'||item.status==='retry'),'queue/'+item.status,item)),'Queue is empty');
  reconcile($('status-capabilities'),(data.capabilities||[]).map(item=>{const row=element('div',undefined,'capability-row');row.append(element('strong',item.name),element('small',item.detail),badge(item.state,item.state==='off'||item.state==='conditional'));return keyed(row,'capability/'+item.name,item)}),'No capability status available.');
  reconcile($('status-profiles'),(data.runtime?.bot_profiles||[]).map(p=>{const card=element('article',undefined,'bot-profile-card');const head=element('div',undefined,'bot-profile-head');const identity=element('div');identity.append(element('strong',p.name||'Unnamed bot'),element('small',p.username?`@${p.username}`:`Bot ${p.bot_id}`));head.append(identity,badge(p.context_included?'In agent context':'Not in context',!p.context_included));const fields=element('dl',undefined,'bot-profile-fields');for(const [label,value] of [['Name',p.name],['Username',p.username?`@${p.username}`:''],['Bio',p.bio],['Description',p.description],['Avatar analysis',p.avatar_description||(p.avatar_present?'Avatar present; analysis unavailable.':'No avatar.')]])fields.append(element('dt',label),element('dd',value||'Not set'));card.append(head,fields,element('small',`Profile refreshed ${p.refreshed_at?fmtTime(p.refreshed_at):'—'}`,'bot-profile-refresh'));return keyed(card,`bot-profile/${p.agent_id||''}/${p.bot_id}`,p)}),'No active bot profiles.');
+ $('status-failures-panel').hidden = !(a.recent_failures || []).length;
  reconcile($('status-failures'),(a.recent_failures||[]).map(item=>{const row=element('div',undefined,'failure-row');row.append(element('strong',`${failureLabel(item)} · job ${item.id}`),element('time',item.updated_at?fmtTime(Number(item.updated_at)):''),element('small',`${item.kind} · ${item.agent_id} · bot ${item.bot_id} · chat ${item.chat_id} · ${item.attempts}/${item.max_attempts} attempts`));return keyed(row,'failure/'+item.id,item)}),'No retired jobs.');
 }
 

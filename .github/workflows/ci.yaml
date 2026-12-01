@@ -29,6 +29,8 @@ jobs:
           cache: true
       - name: Build, test and vet
         run: make build check
+      - name: Web UI logic tests
+        run: make test-webui
       - name: Race detector
         run: make test-race
 

@@ -47,8 +47,8 @@ func (a *AgentStore) AdminPage(ctx context.Context, kind, cursor string, limit i
 		query = "SELECT agent_id,bot_id FROM telegram_bots WHERE bot_id>0"
 		keys = "agent_id,bot_id"
 	case "chats":
-		query = "SELECT c.*,t.thread_id FROM chat_directory c JOIN chat_topics t ON c.agent_id=t.agent_id AND c.bot_id=t.bot_id AND c.chat_id=t.chat_id WHERE c.bot_id>0 AND (c.is_forum=TRUE OR t.thread_id=0)"
-		keys = "agent_id,bot_id,chat_id,thread_id"
+		query = "SELECT DISTINCT c.agent_id,c.chat_id,t.thread_id FROM chat_directory c JOIN chat_topics t ON c.agent_id=t.agent_id AND c.bot_id=t.bot_id AND c.chat_id=t.chat_id WHERE c.bot_id>0 AND (c.is_forum=TRUE OR t.thread_id=0)"
+		keys = "agent_id,chat_id,thread_id"
 	case "users":
 		query = "SELECT u.agent_id,u.user_id,u.username,u.name,u.language_code,u.is_premium,u.is_bot,u.role,u.version,CASE WHEN b.user_id IS NULL THEN FALSE ELSE TRUE END AS blocked FROM seen_users u LEFT JOIN blocked_users b ON u.agent_id=b.agent_id AND u.user_id=b.user_id WHERE 1=1"
 		keys = "agent_id,user_id"
@@ -130,6 +130,21 @@ func (a *AgentStore) AdminPage(ctx context.Context, kind, cursor string, limit i
 		}
 		raw, _ := json.Marshal(pageCursor{kind, scope, values})
 		result.Next = base64.RawURLEncoding.EncodeToString(raw)
+	}
+	// Page by conversations, then include every bot scope for those conversations.
+	// The item count may exceed limit; a conversation never straddles pages.
+	if kind == "chats" && len(result.Items) > 0 {
+		terms := make([]string, 0, len(result.Items))
+		args := make([]any, 0, 3*len(result.Items))
+		for _, row := range result.Items {
+			terms = append(terms, "(c.agent_id=? AND c.chat_id=? AND t.thread_id=?)")
+			args = append(args, row["agent_id"], row["chat_id"], row["thread_id"])
+		}
+		query := "SELECT c.*,t.thread_id FROM chat_directory c JOIN chat_topics t ON c.agent_id=t.agent_id AND c.bot_id=t.bot_id AND c.chat_id=t.chat_id WHERE c.bot_id>0 AND (c.is_forum=TRUE OR t.thread_id=0) AND (" + strings.Join(terms, " OR ") + ") ORDER BY c.agent_id,c.chat_id,t.thread_id,c.bot_id"
+		result.Items = []map[string]any{}
+		if err := a.db.WithContext(ctx).Raw(query, args...).Scan(&result.Items).Error; err != nil {
+			return result, errors.New("loading conversation scopes failed")
+		}
 	}
 	return result, nil
 }
