@@ -90,7 +90,10 @@ func (s *Server) Handler() http.Handler {
 				next.ServeHTTP(w, r)
 			})
 		})
-		r.Get("/", func(w http.ResponseWriter, r *http.Request) {
+		r.Get("/", serveReact)
+		r.Get("/ui/", serveReact)
+		r.Handle("/ui/assets/*", reactStatic())
+		r.Get("/legacy/", func(w http.ResponseWriter, r *http.Request) {
 			data, err := assets.ReadFile("assets/index.html")
 			if err != nil {
 				http.Error(w, "asset unavailable", http.StatusInternalServerError)

@@ -17,3 +17,6 @@ coverage.html
 
 # Public configuration/prompt templates are not needed in the image build context.
 config/
+
+web/node_modules
+web/*.tsbuildinfo

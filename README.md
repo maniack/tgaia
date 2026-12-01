@@ -31,6 +31,10 @@ The example is a fully simulated loopback profile with mock OIDC, Telegram and L
 Its comments document the production alternatives. Configure explicit providers and
 credentials before enabling live modes; no automatic fallback is performed.
 
+The web UI uses React and Mantine. Building requires Node.js 24+ as well as Go;
+the resulting binary embeds the UI and needs no Node runtime. See [web/README.md](web/README.md)
+for frontend development and tests.
+
 ```sh
 make build
 ./bin/tgaia --config data/config.yaml

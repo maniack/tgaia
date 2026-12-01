@@ -27,10 +27,15 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
       - name: Build, test and vet
         run: make build check
       - name: Web UI logic tests
-        run: make test-webui
+        run: make test-webui test-react
       - name: Race detector
         run: make test-race
 
