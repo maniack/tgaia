@@ -17,7 +17,7 @@ import (
 var reviewSeq atomic.Int64
 
 // summaryModel handles both compaction and reviewer calls:
-//   - compaction: responds to memory_append with one event
+//   - compaction: responds to memory_compaction with one event
 //   - review: responds to review_done with the given operations
 type summaryModel struct {
 	operations string   // JSON array of ReviewOperation for review_done
@@ -30,8 +30,8 @@ func (m *summaryModel) CompleteTools(_ context.Context, in []llm.Message, specs 
 	m.systems = append(m.systems, in[0].Content)
 	m.inputs = append(m.inputs, in[1].Content)
 	for _, spec := range specs {
-		if spec.Function.Name == toolMemoryAppend {
-			return call("s", toolMemoryAppend, `{"events":[{"date":"2026-11-30","text":"memory"}]}`), nil
+		if spec.Function.Name == toolMemoryCompaction {
+			return call("s", toolMemoryCompaction, `{"events":[{"date":"2026-11-30","text":"memory"}]}`), nil
 		}
 		if spec.Function.Name == toolReviewDone {
 			args, _ := json.Marshal(map[string]any{"operations": json.RawMessage(m.operations)})
@@ -59,12 +59,19 @@ func compactOnce(t *testing.T, e *Engine) {
 func reviewOnce(t *testing.T, e *Engine, scope queue.Scope) {
 	t.Helper()
 	ctx := context.Background()
-	payload, _ := json.Marshal(agent.JobPayload{})
-	key := fmt.Sprintf("review:test:%d", reviewSeq.Add(1))
-	if _, err := e.DB.Queue().Enqueue(ctx, queue.Input{Scope: scope, Key: key, Kind: "review_behavior", Payload: payload, MaxAttempts: 1}); err != nil {
+	// Compaction may already have queued the review; otherwise queue one.
+	job, err := e.DB.Queue().Claim(ctx, []string{"review_behavior"}, time.Minute)
+	if err != nil {
 		t.Fatal(err)
 	}
-	job := take(t, e, "review_behavior")
+	if job == nil {
+		payload, _ := json.Marshal(agent.JobPayload{})
+		key := fmt.Sprintf("review:test:%d", reviewSeq.Add(1))
+		if _, err := e.DB.Queue().Enqueue(ctx, queue.Input{Scope: scope, Key: key, Kind: "review_behavior", Payload: payload, MaxAttempts: 1}); err != nil {
+			t.Fatal(err)
+		}
+		job = take(t, e, "review_behavior")
+	}
 	if err := e.ReviewBehavior(ctx, *job); err != nil {
 		t.Fatal(err)
 	}
@@ -165,5 +172,59 @@ func TestReviewCorrectionSourceMustBeInReviewedMessages(t *testing.T) {
 		if rule.Text == "Use paragraphs" && rule.SourceMessageID != 0 {
 			t.Fatalf("invented source: %+v", rule)
 		}
+	}
+}
+
+// A review is due by messages absorbed since the last one, whichever kind of
+// compaction absorbed them, and its key is the checkpoint it follows.
+func TestReviewQueuedByAbsorbedMessagesFromEitherCompaction(t *testing.T) {
+	e, _, _, scope := engineFixture(t)
+	ctx := context.Background()
+	e.Model = &summaryModel{operations: `[]`}
+	e.Config.Limits = map[string]string{"behavior_review_every": "2", "behavior_review_min_messages": "5"}
+	// reviews reports whether a review is queued and whether its key is key.
+	reviews := func(key string) (queued, keyed bool) {
+		t.Helper()
+		job, err := e.DB.Queue().Claim(ctx, []string{"review_behavior"}, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if job == nil {
+			return false, false
+		}
+		defer e.DB.Queue().Complete(ctx, job.Receipt)
+		applied, err := e.DB.Queue().Enqueue(ctx, queue.Input{Scope: scope, Key: key, Kind: "review_behavior", Payload: []byte("{}"), MaxAttempts: 1})
+		return true, err == nil && !applied
+	}
+	session := func(through int64) {
+		t.Helper()
+		payload, _ := json.Marshal(agent.JobPayload{ThroughID: through})
+		if _, err := e.DB.Queue().Enqueue(ctx, queue.Input{Scope: scope, Key: fmt.Sprintf("session:%d", through), Kind: "compact_session", Payload: payload, MaxAttempts: 1}); err != nil {
+			t.Fatal(err)
+		}
+		job := take(t, e, "compact_session")
+		if err := e.CompactSession(ctx, *job); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.DB.Queue().Complete(ctx, job.Receipt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := int64(1); i <= 6; i++ {
+		accept(t, e, scope, i, "сообщение", false)
+	}
+	session(6)
+	if queued, _ := reviews(""); queued {
+		t.Fatal("review before 10 messages")
+	}
+	for i := int64(7); i <= 10; i++ {
+		accept(t, e, scope, i, "сообщение", false)
+	}
+	session(10)
+	if queued, keyed := reviews("review:10"); !queued || !keyed {
+		t.Fatalf("session compaction did not queue review:10 (queued %v keyed %v)", queued, keyed)
+	}
+	if pending, _ := e.DB.Agent().ReviewPending(ctx, scope); pending != 0 {
+		t.Fatalf("review progress not consumed: %d", pending)
 	}
 }

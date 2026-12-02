@@ -60,13 +60,18 @@ func TestSelfDescriptionComesFromConfiguration(t *testing.T) {
 		t.Fatal(err)
 	}
 	system := model.input[0].Content
-	for _, want := range []string{"## Platform", `"model":"gemma-4-26B"`, "webtools", "no OAuth", "task_create", `"weekday":`, `"bio":"A concise walrus bio"`, `"description":"A sociable arctic assistant"`, `"avatar_description":"A friendly neon-blue cybernetic walrus."`} {
+	for _, want := range []string{"## Platform", `"model":"gemma-4-26B"`, "webtools", "no OAuth", "task_create", `"bio":"A concise walrus bio"`, `"description":"A sociable arctic assistant"`, `"avatar_description":"A friendly neon-blue cybernetic walrus."`} {
 		if !strings.Contains(system, want) {
 			t.Fatalf("system prompt lacks %q", want)
 		}
 	}
 	if strings.Contains(system, "disabled") || strings.Contains(system, "otherbot") {
 		t.Fatal("disabled or other bot's MCP server advertised")
+	}
+	// The clock changes every turn: it lives in the event at the end of the
+	// prompt, so the system message stays a cacheable prefix.
+	if strings.Contains(system, "current_time") || !strings.Contains(model.input[1].Content, `"current_time":`) || !strings.Contains(model.input[1].Content, `"weekday":`) {
+		t.Fatal("clock not moved from the system message to the event")
 	}
 }
 

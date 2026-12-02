@@ -33,6 +33,7 @@ type Call struct {
 	PromptTokens     int
 	CompletionTokens int
 	ReasoningTokens  int
+	CachedTokens     int  // Prompt tokens served from the provider's prefix cache, when reported.
 	Usage            bool // The provider reported usage.
 	FinishReason     string
 	// LimitReached is set when usage shows the whole output budget was used
@@ -157,6 +158,9 @@ func (c *Client) observe(ctx context.Context, span trace.Span, call *Call, p *pr
 		if d := p.usage.CompletionTokensDetails; d != nil {
 			call.ReasoningTokens = d.ReasoningTokens
 		}
+		if d := p.usage.PromptTokensDetails; d != nil {
+			call.CachedTokens = d.CachedTokens
+		}
 	}
 	call.Outcome = "ok"
 	if err != nil {
@@ -242,7 +246,7 @@ func (c *Client) annotate(ctx context.Context, span trace.Span, call *Call) {
 		attrs = append(attrs, attribute.StringSlice("gen_ai.response.finish_reasons", []string{call.FinishReason}))
 	}
 	if call.Usage {
-		attrs = append(attrs, attribute.Int("gen_ai.usage.input_tokens", call.PromptTokens), attribute.Int("gen_ai.usage.output_tokens", call.CompletionTokens), attribute.Int("tgaia.usage.reasoning_tokens", call.ReasoningTokens))
+		attrs = append(attrs, attribute.Int("gen_ai.usage.input_tokens", call.PromptTokens), attribute.Int("gen_ai.usage.output_tokens", call.CompletionTokens), attribute.Int("tgaia.usage.reasoning_tokens", call.ReasoningTokens), attribute.Int("gen_ai.usage.cache_read.input_tokens", call.CachedTokens))
 	}
 	if call.AbortCause != "" {
 		attrs = append(attrs, attribute.String("tgaia.abort_cause", call.AbortCause))

@@ -13,11 +13,13 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/maniack/tgaia/internal/chat"
 	"github.com/maniack/tgaia/internal/llm"
 	"github.com/maniack/tgaia/internal/mcpclient"
 	"github.com/maniack/tgaia/internal/queue"
+	"github.com/maniack/tgaia/internal/telemetry"
 )
 
 type ToolProvider interface {
@@ -353,29 +355,42 @@ func (e *Engine) execute(ctx context.Context, t turn, key string, call llm.ToolC
 	deny := func(reason string, attrs ...any) {
 		outcome = "denied:" + reason
 		e.log().WarnContext(ctx, "tool denied", append([]any{"tool", name, "reason", reason, "job_id", t.job.ID, "attempt", t.job.Attempt, "step", key}, attrs...)...)
-	}
-	if final || !slices.ContainsFunc(t.actions, func(tool llm.Tool) bool { return tool.Function.Name == name }) {
-		reason := "not_offered"
-		if final {
-			reason = "budget_spent"
-			names := make([]string, len(t.terminal))
-			for i, tool := range t.terminal {
-				names[i] = tool.Function.Name
-			}
-			msg, _ := json.Marshal(map[string]any{
-				"is_error": true,
-				"content":  fmt.Sprintf("Tool budget is spent. Only these tools are available now: %s. Call one of them.", strings.Join(names, ", ")),
-			})
-			deny(reason)
-			return string(msg), false, nil
+		span.AddEvent("tgaia.tool_denied", trace.WithAttributes(attribute.String("tgaia.reason", reason)))
+		if jm := telemetry.JobMetricsFromContext(ctx); jm != nil {
+			jm.CountDenied(reason)
 		}
+	}
+	terminalNames := make([]string, len(t.terminal))
+	for i, tool := range t.terminal {
+		terminalNames[i] = tool.Function.Name
+	}
+	onlyTerminal := func(why string) string {
+		msg, _ := json.Marshal(map[string]any{
+			"is_error": true,
+			"content":  fmt.Sprintf("%s Only these tools are available now: %s. Call one of them.", why, strings.Join(terminalNames, ", ")),
+		})
+		return string(msg)
+	}
+	offeredAction := slices.ContainsFunc(t.actions, func(tool llm.Tool) bool { return tool.Function.Name == name })
+	if final || !offeredAction {
 		if replacement, ok := retiredTools[name]; ok {
 			deny("retired")
 			msg, _ := json.Marshal(map[string]any{"is_error": true, "content": fmt.Sprintf("Tool %s no longer exists; use %s.", name, replacement)})
 			return string(msg), false, nil
 		}
-		deny(reason)
-		return deniedTool, false, nil
+		if !offeredAction {
+			// A real tool this turn does not offer, or a name that exists
+			// nowhere (often an event type or a made-up tool). Either way, name
+			// the tools that can end the turn.
+			if e.knownTool(t, name) {
+				deny("not_offered")
+				return onlyTerminal(fmt.Sprintf("Tool not offered: %s is not available in this turn.", name)), false, nil
+			}
+			deny("unknown_tool")
+			return onlyTerminal(fmt.Sprintf("Tool %s does not exist.", name)), false, nil
+		}
+		deny("budget_spent")
+		return onlyTerminal("Tool budget is spent."), false, nil
 	}
 	if err := e.DB.Agent().CheckActions(ctx, t.job.Scope, t.job.ActorUserID); err != nil {
 		return "", false, err
@@ -411,7 +426,7 @@ func (e *Engine) execute(ctx context.Context, t turn, key string, call llm.ToolC
 	if !local {
 		if err := t.session.Validate(name, call.Function.Arguments); err != nil {
 			// Validation messages are fixed strings built by the validator.
-			deny("schema", "error", err.Error())
+			deny("schema_invalid", "error", err.Error())
 			msg, _ := json.Marshal(map[string]any{"is_error": true, "content": "Arguments do not match the tool schema: " + err.Error()})
 			return string(msg), false, nil
 		}
@@ -447,6 +462,15 @@ func (e *Engine) execute(ctx context.Context, t turn, key string, call llm.ToolC
 		return "", false, err
 	}
 	return output, true, nil
+}
+
+// knownTool reports whether name is a tool the platform has at all: a
+// built-in or one of the run's MCP session tools.
+func (e *Engine) knownTool(t turn, name string) bool {
+	if (&builtinTools{}).handles(name) {
+		return true
+	}
+	return t.session != nil && slices.ContainsFunc(t.session.Tools(), func(tool llm.Tool) bool { return tool.Function.Name == name })
 }
 
 func (e *Engine) callContext(ctx context.Context, t turn, noThinking bool) context.Context {

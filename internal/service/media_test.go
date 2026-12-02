@@ -59,7 +59,7 @@ func TestImageContextIdentityAndUTC(t *testing.T) {
 	if sender.topic != 42 || sender.fetches != 1 || m.calls != 2 {
 		t.Fatal("image/topic pipeline", sender, m.calls)
 	}
-	if !strings.Contains(m.input[1].Content, "A red square") || !strings.Contains(m.input[0].Content, "2026-11-04T01:00:00Z") || !strings.Contains(m.input[0].Content, "Test assistant") || !strings.Contains(m.input[0].Content, "test_bot") {
+	if !strings.Contains(m.input[1].Content, "A red square") || !strings.Contains(m.input[1].Content, "2026-11-04T01:00:00Z") || !strings.Contains(m.input[0].Content, "Test assistant") || !strings.Contains(m.input[0].Content, "test_bot") {
 		t.Fatal("missing runtime/media context")
 	}
 	if err := e.Respond(ctx, *job); err != nil {

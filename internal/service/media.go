@@ -91,6 +91,7 @@ func (e *Engine) enrichMedia(ctx context.Context, job queue.Job, history *agent.
 // The description is stored in history for later replies and compaction; no
 // reply is sent.
 func (e *Engine) Describe(ctx context.Context, job queue.Job) error {
+	e.labelJob(ctx, job)
 	store := e.DB.Agent()
 	if err := store.Check(ctx, job.Scope, job.ActorUserID); err != nil {
 		return err

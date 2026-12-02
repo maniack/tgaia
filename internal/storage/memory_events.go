@@ -156,9 +156,37 @@ func (a *AgentStore) AppendMemory(ctx context.Context, job queue.Job, previous, 
 			return errors.New("reading compaction count failed")
 		}
 		count = row.CompactionCount + 1
-		return scoped(tx.Table("chat_directory"), job.Scope).Update("compaction_count", count).Error
+		// Behaviour reviews are due by messages absorbed, whichever compaction
+		// (background or session) absorbed them; see ReviewPending.
+		var absorbed int64
+		if err := memoryScoped(tx.Table("conversation_messages"), job.Scope).Where("id>? AND id<=?", previous, through).Count(&absorbed).Error; err != nil {
+			return errors.New("counting absorbed messages failed")
+		}
+		return scoped(tx.Table("chat_directory"), job.Scope).Updates(map[string]any{"compaction_count": count, "review_pending_messages": gorm.Expr("review_pending_messages+?", absorbed)}).Error
 	})
 	return count, err
+}
+
+// ReviewPending returns how many messages compaction absorbed since the last
+// behaviour review was queued for the chat.
+func (a *AgentStore) ReviewPending(ctx context.Context, s chat.Scope) (int64, error) {
+	var row struct{ ReviewPendingMessages int64 }
+	if err := scoped(a.db.WithContext(ctx).Table("chat_directory"), s).Select("review_pending_messages").Take(&row).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return 0, nil
+		}
+		return 0, errors.New("reading review progress failed")
+	}
+	return row.ReviewPendingMessages, nil
+}
+
+// ConsumeReview subtracts the messages a queued review covers. Messages a
+// concurrent compaction added meanwhile stay counted for the next review.
+func (a *AgentStore) ConsumeReview(ctx context.Context, s chat.Scope, messages int64) error {
+	if messages <= 0 {
+		return nil
+	}
+	return scoped(a.db.WithContext(ctx).Table("chat_directory"), s).Update("review_pending_messages", gorm.Expr("CASE WHEN review_pending_messages>? THEN review_pending_messages-? ELSE 0 END", messages, messages)).Error
 }
 
 // RollupMemory replaces the given events with one coarser line, in one

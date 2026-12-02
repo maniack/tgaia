@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -602,6 +603,9 @@ func Run(parent context.Context, dbCfg config.Config, base config.App, out io.Wr
 		r.setPublishedStatus(next)
 		if settingsChanged {
 			r.log.Info("runtime settings applied")
+			if previous != nil {
+				logSettingChanges(r.log, previous.config.Settings(), next.config.Settings())
+			}
 		}
 		return nil
 	}
@@ -713,4 +717,30 @@ func runtimeDigest(ctx context.Context, s *storage.Settings, role string, values
 		}
 	}
 	return settingsDigest(merged)
+}
+
+// logSettingChanges writes one line per changed setting, old and new value,
+// so a change made in the web UI shows up in the logs next to its effects.
+// Secret values are never logged, only that they changed.
+func logSettingChanges(log *slog.Logger, before, after map[string]string) {
+	keys := make([]string, 0, len(after))
+	for k := range after {
+		keys = append(keys, k)
+	}
+	for k := range before {
+		if _, ok := after[k]; !ok {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		old, now := before[k], after[k]
+		if old == now {
+			continue
+		}
+		if config.SecretSetting(k) {
+			old, now = "[redacted]", "[redacted]"
+		}
+		log.Info("setting changed", "name", k, "from", old, "to", now)
+	}
 }

@@ -90,13 +90,15 @@ type llmSeries struct {
 type llmMetrics struct {
 	mu       sync.Mutex
 	calls    map[[4]string]int64 // kind, step, finish_reason, outcome
+	prompt   map[string]int64    // kind -> prompt tokens
+	cached   map[string]int64    // kind -> prompt tokens served from cache
 	series   map[[2]string]*llmSeries
 	inflight map[uint64]time.Time
 	next     uint64
 }
 
 func newLLMMetrics() *llmMetrics {
-	return &llmMetrics{calls: map[[4]string]int64{}, series: map[[2]string]*llmSeries{}, inflight: map[uint64]time.Time{}}
+	return &llmMetrics{calls: map[[4]string]int64{}, prompt: map[string]int64{}, cached: map[string]int64{}, series: map[[2]string]*llmSeries{}, inflight: map[uint64]time.Time{}}
 }
 
 func (m *Monitor) kindLabel(ctx context.Context) string {
@@ -139,6 +141,8 @@ func (m *Monitor) ObserveLLM(ctx context.Context, call llm.Call) {
 	}
 	if call.Usage {
 		s.tokens.observe(float64(call.CompletionTokens))
+		l.prompt[kind] += int64(call.PromptTokens)
+		l.cached[kind] += int64(call.CachedTokens)
 	}
 	s.bytes.observe(float64(call.ContentBytes + call.ReasoningBytes))
 	s.duration.observe(call.Duration.Seconds())
@@ -153,7 +157,7 @@ func (m *Monitor) ObserveLLM(ctx context.Context, call llm.Call) {
 	}
 	attrs := []any{"step", call.Step, "reason", call.Reason, "model", call.Model, "response_id", call.ResponseID, "messages", call.Messages, "input_bytes", call.InputBytes,
 		"offered_tools", strings.Join(call.OfferedTools, ","), "tool_choice", call.ToolChoice, "thinking", call.Thinking, "json_schema", call.Schema, "max_tokens", call.MaxTokens,
-		"prompt_tokens", call.PromptTokens, "completion_tokens", call.CompletionTokens, "reasoning_tokens", call.ReasoningTokens, "usage", call.Usage,
+		"prompt_tokens", call.PromptTokens, "completion_tokens", call.CompletionTokens, "reasoning_tokens", call.ReasoningTokens, "cached_tokens", call.CachedTokens, "usage", call.Usage,
 		"finish_reason", call.FinishReason, "limit_reached", call.LimitReached, "tool_calls", strings.Join(call.ToolCalls, ","), "content_bytes", call.ContentBytes, "reasoning_bytes", call.ReasoningBytes, "chunks", call.Chunks,
 		"duration_ms", call.Duration.Milliseconds(), "ttft_ms", call.TTFT.Milliseconds(), "outcome", call.Outcome}
 	if job, ok := queue.JobFrom(ctx); ok {
@@ -198,6 +202,15 @@ func (m *Monitor) writeLLM(w io.Writer) {
 	fmt.Fprintln(w, "# TYPE tgaia_llm_calls_total counter")
 	for _, k := range keys {
 		fmt.Fprintf(w, "tgaia_llm_calls_total{kind=%q,step=%q,finish_reason=%q,outcome=%q} %d\n", k[0], k[1], k[2], k[3], l.calls[k])
+	}
+	kinds := make([]string, 0, len(l.prompt))
+	for k := range l.prompt {
+		kinds = append(kinds, k)
+	}
+	sort.Strings(kinds)
+	fmt.Fprintln(w, "# TYPE tgaia_llm_prompt_tokens_total counter\n# TYPE tgaia_llm_cached_prompt_tokens_total counter")
+	for _, k := range kinds {
+		fmt.Fprintf(w, "tgaia_llm_prompt_tokens_total{kind=%q} %d\ntgaia_llm_cached_prompt_tokens_total{kind=%q} %d\n", k, l.prompt[k], k, l.cached[k])
 	}
 	series := make([][2]string, 0, len(l.series))
 	for k := range l.series {

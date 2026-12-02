@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -78,4 +79,58 @@ func (e *Engine) completeTools(ctx context.Context, model toolModel, t turn, ste
 		e.recordAborted(ctx, t, step, err)
 	}
 	return message, err
+}
+
+// safeDetail reduces a code-built message (a JSON decoder error, a validator
+// message) to the characters queue.WithDetail accepts, so it is kept rather
+// than silently dropped.
+func safeDetail(text string) string {
+	var b strings.Builder
+	for _, r := range text {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', strings.ContainsRune("_.:/ -", r):
+			b.WriteRune(r)
+		default:
+			b.WriteByte(' ')
+		}
+	}
+	out := strings.Join(strings.Fields(b.String()), " ")
+	if len(out) > 160 {
+		out = out[:160]
+	}
+	return out
+}
+
+// rejectedCall is the diagnostic record of a terminal call whose arguments
+// could not be used: what was wrong and the head of what the model sent.
+type rejectedCall struct {
+	Status    string `json:"status"` // Always "rejected".
+	Tool      string `json:"tool"`
+	Reason    string `json:"reason"`
+	Error     string `json:"error"`
+	Arguments string `json:"arguments_head,omitempty"`
+}
+
+// recordRejected logs a rejected terminal call and stores it with the job's
+// tool steps, so the job view shows why the batch was lost. The arguments are
+// model output: they go to the log only with observability.log_stream_tail.
+func (e *Engine) recordRejected(ctx context.Context, job queue.Job, tool, reason string, err error, args string) {
+	attrs := []any{"job_id", job.ID, "attempt", job.Attempt, "kind", job.Kind, "tool", tool, "reason", reason, "error", err.Error(), "arguments_bytes", len(args)}
+	if e.Config.LogStreamTail {
+		attrs = append(attrs, "arguments_head", argsPreview(args))
+	}
+	e.log().WarnContext(ctx, "terminal call rejected", attrs...)
+	trace.SpanFromContext(ctx).AddEvent("tgaia.terminal_rejected", trace.WithAttributes(attribute.String("gen_ai.tool.name", tool), attribute.String("tgaia.reason", reason), attribute.String("error.message", safeDetail(err.Error())), attribute.Int("tgaia.arguments_bytes", len(args))))
+	if e.DB == nil || job.ID == 0 {
+		return
+	}
+	data, merr := json.Marshal(rejectedCall{Status: "rejected", Tool: tool, Reason: reason, Error: err.Error(), Arguments: argsPreview(args)})
+	if merr != nil {
+		return
+	}
+	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if serr := e.DB.Agent().SaveAbortedTurn(saveCtx, job, fmt.Sprintf("rejected:%s:a%d", tool, job.Attempt), string(data)); serr != nil {
+		e.log().WarnContext(ctx, "saving rejected call failed", "job_id", job.ID)
+	}
 }

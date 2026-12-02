@@ -12,6 +12,9 @@ import (
 	"strings"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/maniack/tgaia/internal/access"
 	"github.com/maniack/tgaia/internal/agent"
 	"github.com/maniack/tgaia/internal/config"
@@ -68,6 +71,20 @@ func (e *Engine) botName(botID int64) string {
 		}
 	}
 	return ""
+}
+
+// labelJob names the bot on the job's metrics, so per-bot series can tell two
+// bots in one chat apart.
+func (e *Engine) labelJob(ctx context.Context, job queue.Job) {
+	if jm := telemetry.JobMetricsFromContext(ctx); jm != nil {
+		jm.Bot = e.botName(job.Scope.BotID)
+	}
+}
+
+func (e *Engine) countFallback(ctx context.Context, reason string) {
+	if jm := telemetry.JobMetricsFromContext(ctx); jm != nil {
+		jm.CountFallback(reason)
+	}
 }
 
 func (e *Engine) recordRunMetrics(ctx context.Context, r turnResult) {
@@ -265,6 +282,7 @@ func mergeExplicitMemories(relevant, recent []agent.ExplicitMemory) []agent.Expl
 
 func (e *Engine) Respond(ctx context.Context, job queue.Job) error {
 	start := time.Now()
+	e.labelJob(ctx, job)
 	var runMeta turnResult
 	store := e.DB.Agent()
 	if err := store.Check(ctx, job.Scope, job.ActorUserID); err != nil {
@@ -784,18 +802,19 @@ func (e *Engine) FailureNotice(ctx context.Context, job queue.Job) error {
 	return err
 }
 func (e *Engine) CompactBackground(ctx context.Context, job queue.Job) error {
-	return e.compact(ctx, job, "compact", true)
+	return e.compact(ctx, job, "compact")
 }
 
 // CompactSession absorbs a conversation that went quiet into long-term memory.
 // It is the same append as background compaction, triggered by silence
 // instead of backlog; the next background run continues from its checkpoint.
 func (e *Engine) CompactSession(ctx context.Context, job queue.Job) error {
-	return e.compact(ctx, job, "compact_session", false)
+	return e.compact(ctx, job, "compact_session")
 }
 
-func (e *Engine) compact(ctx context.Context, job queue.Job, phase string, review bool) error {
+func (e *Engine) compact(ctx context.Context, job queue.Job, phase string) error {
 	start := time.Now()
+	e.labelJob(ctx, job)
 	if err := e.DB.Agent().Check(ctx, job.Scope, 0); err != nil {
 		return err
 	}
@@ -804,45 +823,86 @@ func (e *Engine) compact(ctx context.Context, job queue.Job, phase string, revie
 	if err := dec.Decode(&payload); err != nil || payload.ThroughID <= 0 {
 		return errors.New("invalid compaction job")
 	}
-	outcome, compactionCount, absorbed, err := e.compactMemory(ctx, job, payload.ThroughID, phase)
+	c, err := e.compactMemory(ctx, job, payload.ThroughID, phase)
 	if err != nil {
 		return err
 	}
-	if absorbed == 0 {
+	if c.absorbed == 0 {
+		e.log().InfoContext(ctx, "job finished",
+			"kind", job.Kind, "bot", e.botName(job.Scope.BotID), "chat_id", job.Scope.ChatID, "attempt", job.Attempt,
+			"status", "completed", "result", "nothing_new", "payload_through", payload.ThroughID,
+			"duration_ms", time.Since(start).Milliseconds())
 		return nil
 	}
-	e.recordRunMetrics(ctx, outcome)
+	e.recordRunMetrics(ctx, c.outcome)
+	if jm := telemetry.JobMetricsFromContext(ctx); jm != nil {
+		for _, l := range c.lines {
+			jm.CountLines(l.Kind, c.source, 1)
+		}
+		if c.source == "tool" {
+			jm.Success = append(jm.Success, "memory_compaction")
+		}
+	}
+	trace.SpanFromContext(ctx).SetAttributes(attribute.Int("tgaia.compaction.absorbed", c.absorbed), attribute.Int64("tgaia.compaction.through_id", c.through), attribute.String("tgaia.compaction.source", c.source), attribute.Int("tgaia.compaction.lines", len(c.lines)))
 	if err := e.ageMemory(ctx, job); err != nil {
 		return queue.WithPhase(err, phase+":age")
 	}
-	if review {
-		reviewEvery := e.Config.Limit("behavior_review_every")
-		if reviewEvery <= 0 {
-			reviewEvery = 3
-		}
-		reviewMinMessages := e.Config.Limit("behavior_review_min_messages")
-		if reviewMinMessages <= 0 {
-			reviewMinMessages = 10
-		}
-		// Only trigger a review when this compaction covered enough messages; tiny
-		// drip-compactions (1–2 messages after a burst) should not each count toward
-		// the review cadence, otherwise a single burst produces dozens of reviews.
-		if compactionCount%int64(reviewEvery) == 0 && absorbed >= reviewMinMessages {
-			key := fmt.Sprintf("review:%d", compactionCount)
-			payload, _ := json.Marshal(agent.JobPayload{})
-			if _, err := e.DB.Queue().Enqueue(ctx, queue.Input{Scope: job.Scope, Key: key, Kind: "review_behavior", Payload: payload, MaxAttempts: 2}); err != nil {
-				e.log().Warn("failed to enqueue review_behavior", "chat_id", job.Scope.ChatID, slog.String("error", err.Error()))
-			}
-		}
-	}
+	review := e.maybeReview(ctx, job, c.through)
 	e.log().Info("job finished",
 		"kind", job.Kind, "bot", e.botName(job.Scope.BotID),
 		"chat_id", job.Scope.ChatID, "attempt", job.Attempt,
-		"status", "completed", "terminal", outcome.Name, "messages", absorbed,
-		"rounds", outcome.Rounds, "tool_calls", outcome.ToolCalls, "denied_calls", outcome.DeniedCalls,
+		"status", "completed", "terminal", c.outcome.Name, "source", c.source, "messages", c.absorbed, "lines", len(c.lines),
+		"through_id", c.through, "compaction_count", c.count, "review", review,
+		"rounds", c.outcome.Rounds, "tool_calls", c.outcome.ToolCalls, "denied_calls", c.outcome.DeniedCalls,
 		"duration_ms", time.Since(start).Milliseconds(),
 	)
 	return nil
+}
+
+// maybeReview queues a behaviour review once compaction (of either kind) has
+// absorbed behavior_review_every × behavior_review_min_messages messages since
+// the last one. The key carries the checkpoint, so a counter reset can never
+// collide with an earlier review. It returns the decision for the log.
+func (e *Engine) maybeReview(ctx context.Context, job queue.Job, through int64) string {
+	reviewEvery := e.Config.Limit("behavior_review_every")
+	if reviewEvery <= 0 {
+		reviewEvery = 3
+	}
+	reviewMinMessages := e.Config.Limit("behavior_review_min_messages")
+	if reviewMinMessages <= 0 {
+		reviewMinMessages = 10
+	}
+	threshold := int64(reviewEvery * reviewMinMessages)
+	result := "skipped"
+	pending, err := e.DB.Agent().ReviewPending(ctx, job.Scope)
+	switch {
+	case err != nil:
+		result = "failed"
+		e.log().WarnContext(ctx, "reading review progress failed", "job_id", job.ID, "chat_id", job.Scope.ChatID, slog.String("error", err.Error()))
+	case pending >= threshold:
+		payload, _ := json.Marshal(agent.JobPayload{})
+		key := fmt.Sprintf("review:%d", through)
+		applied, err := e.DB.Queue().Enqueue(ctx, queue.Input{Scope: job.Scope, Key: key, Kind: "review_behavior", Payload: payload, MaxAttempts: 2})
+		if err != nil {
+			result = "failed"
+			e.log().WarnContext(ctx, "failed to enqueue review_behavior", "job_id", job.ID, "chat_id", job.Scope.ChatID, slog.String("error", err.Error()))
+			break
+		}
+		result = "enqueued"
+		if !applied {
+			result = "deduped"
+		}
+		if err := e.DB.Agent().ConsumeReview(ctx, job.Scope, pending); err != nil {
+			e.log().WarnContext(ctx, "resetting review progress failed", "job_id", job.ID, "chat_id", job.Scope.ChatID, slog.String("error", err.Error()))
+		}
+		trace.SpanFromContext(ctx).AddEvent("tgaia.followup_enqueued", trace.WithAttributes(attribute.String("tgaia.followup.kind", "review_behavior"), attribute.String("tgaia.followup.key", key), attribute.Bool("tgaia.followup.applied", applied)))
+	}
+	e.log().InfoContext(ctx, "behavior review decision", "job_id", job.ID, "kind", job.Kind, "bot", e.botName(job.Scope.BotID), "chat_id", job.Scope.ChatID,
+		"pending_messages", pending, "threshold", threshold, "every", reviewEvery, "min", reviewMinMessages, "result", result)
+	if jm := telemetry.JobMetricsFromContext(ctx); jm != nil {
+		jm.Review = result
+	}
+	return result
 }
 
 // ReviewBehavior runs a neutral reviewer LLM over the chat's compaction summary
@@ -851,6 +911,7 @@ func (e *Engine) compact(ctx context.Context, job queue.Job, phase string, revie
 // it is never the bot itself correcting itself.
 func (e *Engine) ReviewBehavior(ctx context.Context, job queue.Job) error {
 	start := time.Now()
+	e.labelJob(ctx, job)
 	if err := e.DB.Agent().Check(ctx, job.Scope, 0); err != nil {
 		return err
 	}
@@ -906,6 +967,9 @@ func (e *Engine) ReviewBehavior(ctx context.Context, job queue.Job) error {
 	}
 	if err := e.proposeCorrections(ctx, job, proposals); err != nil {
 		return err
+	}
+	if jm := telemetry.JobMetricsFromContext(ctx); jm != nil {
+		jm.Success = append(jm.Success, "behavior_review")
 	}
 	e.log().Info("job finished",
 		"kind", job.Kind, "bot", e.botName(job.Scope.BotID),
@@ -972,16 +1036,26 @@ func (e *Engine) MessageAction(ctx context.Context, job queue.Job) error {
 	return errors.New("unsupported message action")
 }
 
-// runtimeContext is the data appended to the bot's prompt: who the bot is,
-// the current time and what the platform can do.
+// runtimeContext is the data appended to the bot's prompt: who the bot is and
+// what the platform can do. It holds nothing that changes between turns, so
+// the system message stays a cacheable prefix; the clock is in the event.
 func (e *Engine) runtimeContext(botID int64) string {
+	identity := e.Identities[botID]
+	metadata, _ := json.Marshal(map[string]any{"bot_id": botID, "name": identity.Name, "username": identity.Username, "bio": identity.Bio, "description": identity.Description, "avatar_present": identity.AvatarPresent, "avatar_description": identity.AvatarDescription})
+	return "\n\n## Runtime\n" + string(metadata) + e.capabilities(botID)
+}
+
+// clock adds the current time to an event. It goes at the end of the prompt:
+// anything that changes every turn breaks the provider's prefix cache for
+// everything after it.
+func (e *Engine) clock(event map[string]any) {
 	now := time.Now()
 	if e.Now != nil {
 		now = e.Now()
 	}
-	identity := e.Identities[botID]
-	metadata, _ := json.Marshal(map[string]any{"bot_id": botID, "name": identity.Name, "username": identity.Username, "bio": identity.Bio, "description": identity.Description, "avatar_present": identity.AvatarPresent, "avatar_description": identity.AvatarDescription, "current_time": now.UTC().Format(time.RFC3339), "weekday": now.UTC().Weekday().String(), "timezone": "UTC"})
-	return "\n\n## Runtime\n" + string(metadata) + e.capabilities(botID)
+	event["current_time"] = now.UTC().Format(time.RFC3339)
+	event["weekday"] = now.UTC().Weekday().String()
+	event["timezone"] = "UTC"
 }
 
 // capabilities is the trusted self-description, built from configuration.

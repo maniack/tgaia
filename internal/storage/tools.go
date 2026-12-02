@@ -80,9 +80,10 @@ func (a *AgentStore) SaveToolTurn(ctx context.Context, job queue.Job, step, resu
 // SaveAbortedTurn records a model call that failed or was cut off, for
 // diagnosis only. The step is "aborted:<call step>:a<attempt>": it never
 // collides with the "turn:" checkpoints that a retry replays, and the
-// tools list (call:%) and uncertain counters ignore it.
+// tools list (call:%) and uncertain counters ignore it. "rejected:<tool>:a<n>"
+// records a terminal call whose arguments could not be used.
 func (a *AgentStore) SaveAbortedTurn(ctx context.Context, job queue.Job, step, result string) error {
-	if !strings.HasPrefix(step, "aborted:") || len(step) > 128 || len(result) > 16000 {
+	if !strings.HasPrefix(step, "aborted:") && !strings.HasPrefix(step, "rejected:") || len(step) > 128 || len(result) > 16000 {
 		return errors.New("invalid aborted model turn")
 	}
 	return a.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {

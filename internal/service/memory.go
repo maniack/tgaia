@@ -22,7 +22,8 @@ const toolDescribe = "image_describe"
 // retiredTools maps tool names the model may still remember from an older
 // release to what replaces them, so a stray call gets a useful denial.
 var retiredTools = map[string]string{
-	"memory_save_summary": "memory_append (during memory compaction only)",
+	"memory_save_summary": "memory_compaction (during memory compaction only)",
+	"memory_append":       "memory_compaction",
 }
 
 var describeTool = llm.Tool{Type: "function", Function: llm.ToolFunction{Name: toolDescribe,

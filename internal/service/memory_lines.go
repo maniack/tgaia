@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/maniack/tgaia/internal/agent"
 	"github.com/maniack/tgaia/internal/llm"
@@ -21,11 +23,11 @@ import (
 // day and week lines, and the reply context is filled newest first.
 
 const (
-	toolMemoryAppend = "memory_append"
-	toolMemoryRollup = "memory_rollup"
+	toolMemoryCompaction = "memory_compaction"
+	toolMemoryRollup     = "memory_rollup"
 )
 
-func memoryAppendTool(lineChars int) llm.Tool {
+func memoryCompactionTool(lineChars int) llm.Tool {
 	params := fmt.Sprintf(`{"type":"object","additionalProperties":false,"properties":{
 "events":{"type":"array","maxItems":60,"description":"New events from ## New messages only, one item per distinct event, oldest first. Do not repeat anything already listed in ## Recent events. Use the date of the message the event comes from.","items":{"type":"object","additionalProperties":false,"properties":{
 "date":{"type":"string","pattern":"^[0-9]{4}-[0-9]{2}-[0-9]{2}$","description":"YYYY-MM-DD of the message"},
@@ -34,7 +36,7 @@ func memoryAppendTool(lineChars int) llm.Tool {
 "notes":{"type":"array","maxItems":20,"description":"New stable facts worth remembering beyond a single event (who is who, what runs where). Not events.","items":{"type":"string","maxLength":%d}},
 "remove":{"type":"array","maxItems":20,"description":"IDs of directives or notes from ## Current memory that the new messages make obsolete or that a new directive or note replaces.","items":{"type":"integer"}}},
 "required":["events"]}`, lineChars, lineChars, lineChars)
-	return llm.Tool{Type: "function", Function: llm.ToolFunction{Name: toolMemoryAppend,
+	return llm.Tool{Type: "function", Function: llm.ToolFunction{Name: toolMemoryCompaction,
 		Description: "Add what the new messages contribute to this chat's long-term memory and end the turn. Existing memory is kept as is; only add new lines (and remove obsolete directives or notes).",
 		Parameters:  json.RawMessage(params)}}
 }
@@ -47,55 +49,117 @@ func memoryRollupTool(lineChars int) llm.Tool {
 		Description: "Save the merged memory line and end the turn.", Parameters: json.RawMessage(params)}}
 }
 
+type appendEvent struct {
+	Date string `json:"date"`
+	Text string `json:"text"`
+}
+
 type appendResult struct {
-	Events []struct {
-		Date string `json:"date"`
-		Text string `json:"text"`
-	} `json:"events"`
-	Directives []string `json:"directives"`
-	Notes      []string `json:"notes"`
-	Remove     []int64  `json:"remove"`
+	Events     []appendEvent `json:"events"`
+	Directives []flexText    `json:"directives"`
+	Notes      []flexText    `json:"notes"`
+	Remove     []flexID      `json:"remove"`
+}
+
+// flexText accepts a line as a string or as an object with text (or content):
+// models copy the shape of the event lines into directives and notes.
+type flexText string
+
+func (t *flexText) UnmarshalJSON(data []byte) error {
+	var s string
+	if json.Unmarshal(data, &s) == nil {
+		*t = flexText(s)
+		return nil
+	}
+	var o struct {
+		Text    string `json:"text"`
+		Content string `json:"content"`
+	}
+	if err := json.Unmarshal(data, &o); err != nil {
+		return err
+	}
+	*t = flexText(o.Text + o.Content)
+	return nil
+}
+
+// flexID accepts an ID as a number or as the string the prompt shows ("#12").
+// Anything else becomes 0 and is dropped rather than failing the batch.
+type flexID int64
+
+func (id *flexID) UnmarshalJSON(data []byte) error {
+	var n int64
+	if json.Unmarshal(data, &n) == nil {
+		*id = flexID(n)
+		return nil
+	}
+	var s string
+	if json.Unmarshal(data, &s) != nil {
+		return nil
+	}
+	s = strings.TrimSpace(strings.Trim(strings.TrimSpace(s), "[]"))
+	n, _ = strconv.ParseInt(strings.TrimPrefix(s, "#"), 10, 64)
+	*id = flexID(n)
+	return nil
+}
+
+// argsPreviewBytes bounds the tool arguments kept with a parse error: enough
+// to see the offending field, never the whole batch.
+const argsPreviewBytes = 512
+
+func argsPreview(args string) string {
+	if len(args) <= argsPreviewBytes {
+		return args
+	}
+	cut := argsPreviewBytes
+	for cut > 0 && !utf8.RuneStart(args[cut]) {
+		cut--
+	}
+	return args[:cut] + "…"
 }
 
 // memoryLines converts the model's answer into storage lines. Dates outside
 // the processed messages are clamped into their range: the model must not
-// invent when something happened.
-func memoryLines(r turnResult, lineChars int, minDate, maxDate string) ([]agent.MemoryEvent, []int64, error) {
+// invent when something happened. source reports where the lines came from:
+// "tool" or "prose_fallback".
+func memoryLines(r turnResult, lineChars int, minDate, maxDate string) (lines []agent.MemoryEvent, remove []int64, source string, err error) {
 	var args appendResult
 	switch {
-	case r.Name == toolMemoryAppend:
-		if json.Unmarshal([]byte(r.Arguments), &args) != nil {
-			return nil, nil, errors.New("model returned invalid memory arguments")
+	case r.Name == toolMemoryCompaction:
+		if err := json.Unmarshal([]byte(r.Arguments), &args); err != nil {
+			return nil, nil, "", queue.WithDetail(queue.Fail("llm_invalid", false, fmt.Errorf("model returned invalid memory arguments: %w", err)), safeDetail("invalid_args: "+err.Error()))
 		}
+		source = "tool"
 	case strings.TrimSpace(r.Prose) != "":
 		// A model that answered in prose still described the messages: keep
 		// it as one event rather than losing the batch.
-		args.Events = append(args.Events, struct {
-			Date string `json:"date"`
-			Text string `json:"text"`
-		}{Date: maxDate, Text: r.Prose})
+		args.Events = append(args.Events, appendEvent{Date: maxDate, Text: r.Prose})
+		source = "prose_fallback"
 	default:
-		return nil, nil, errors.New("model returned no memory")
+		return nil, nil, "", errors.New("model returned no memory")
 	}
-	var out []agent.MemoryEvent
 	for _, e := range args.Events {
 		text := clipRunes(e.Text, lineChars)
 		if text == "" {
 			continue
 		}
-		out = append(out, agent.MemoryEvent{Kind: agent.MemoryEventKind, Granularity: agent.GrainEvent, Date: clampDate(e.Date, minDate, maxDate), Content: text})
+		lines = append(lines, agent.MemoryEvent{Kind: agent.MemoryEventKind, Granularity: agent.GrainEvent, Date: clampDate(e.Date, minDate, maxDate), Content: text})
 	}
 	for _, d := range args.Directives {
-		if text := clipRunes(d, lineChars); text != "" {
-			out = append(out, agent.MemoryEvent{Kind: agent.MemoryDirective, Content: text})
+		if text := clipRunes(string(d), lineChars); text != "" {
+			lines = append(lines, agent.MemoryEvent{Kind: agent.MemoryDirective, Content: text})
 		}
 	}
 	for _, n := range args.Notes {
-		if text := clipRunes(n, lineChars); text != "" {
-			out = append(out, agent.MemoryEvent{Kind: agent.MemoryNote, Content: text})
+		if text := clipRunes(string(n), lineChars); text != "" {
+			lines = append(lines, agent.MemoryEvent{Kind: agent.MemoryNote, Content: text})
 		}
 	}
-	return out, args.Remove, nil
+	for _, id := range args.Remove {
+		if id > 0 {
+			remove = append(remove, int64(id))
+		}
+	}
+	return lines, remove, source, nil
 }
 
 func clampDate(date, minDate, maxDate string) string {
@@ -272,31 +336,42 @@ func memoryInput(c agent.Context, maxMessages, recent, budget int) (text string,
 	return b.String(), through, minDate, maxDate, included
 }
 
+// compaction is what one compactMemory run did.
+type compaction struct {
+	outcome  turnResult
+	count    int64 // The chat's compaction count after this run.
+	absorbed int   // Messages absorbed; 0 when there was nothing new.
+	through  int64 // Last message absorbed.
+	source   string
+	lines    []agent.MemoryEvent
+}
+
 // compactMemory appends the memory lines for messages after the chat's
 // checkpoint up to payloadThrough. A truncated answer is retried with half the
-// messages, so one oversized batch never blocks compaction. It returns the
-// run, the chat's compaction count and how many messages were absorbed.
-func (e *Engine) compactMemory(ctx context.Context, job queue.Job, payloadThrough int64, phase string) (turnResult, int64, int, error) {
+// messages, so one oversized batch never blocks compaction.
+func (e *Engine) compactMemory(ctx context.Context, job queue.Job, payloadThrough int64, phase string) (compaction, error) {
 	revision, err := e.DB.Agent().MemoryRevision(ctx, job.Scope)
 	if err != nil {
-		return turnResult{}, 0, 0, err
+		return compaction{}, err
 	}
 	history, err := e.DB.Agent().Context(ctx, job.Scope, payloadThrough, e.Config.Limit("compaction_messages"))
 	if err != nil {
-		return turnResult{}, 0, 0, err
+		return compaction{}, err
 	}
 	if len(history.Messages) == 0 {
-		return turnResult{}, 0, 0, nil
+		return compaction{}, nil
 	}
 	system, err := e.systemPrompt(ctx, job.Scope)
 	if err != nil {
-		return turnResult{}, 0, 0, err
+		return compaction{}, err
 	}
 	corrections, err := e.correctionsContext(ctx, job.Scope, true)
 	if err != nil {
-		return turnResult{}, 0, 0, err
+		return compaction{}, err
 	}
-	event := "\n## Event\n{\"type\":\"memory_compaction\"}\n" +
+	// The event type is the tool's name, as for rollups: models call the
+	// event type as a tool, so the two must match.
+	event := "\n## Event\n{\"type\":\"" + toolMemoryCompaction + "\"}\n" +
 		"Add what ## New messages contribute to long-term memory. Write in the same language the chat participants use. " +
 		"Each event is one line with the date of its message (the timestamp before each message). " +
 		"Store explicit instructions from users as directives in imperative form.\n"
@@ -306,27 +381,32 @@ func (e *Engine) compactMemory(ctx context.Context, job queue.Job, payloadThroug
 	for attempt := 0; ; attempt++ {
 		text, through, minDate, maxDate, included := memoryInput(history, maxMessages, e.Config.Limit("memory_recent_events"), e.Config.Limit("compaction_input_bytes"))
 		if through <= history.Summary.ThroughID || included == 0 {
-			return turnResult{}, 0, 0, queue.WithPhase(errors.New("compaction input exceeds budget"), phase)
+			return compaction{}, queue.WithPhase(errors.New("compaction input exceeds budget"), phase)
 		}
 		outcome, err := e.run(ctx, turn{job: job, messages: []llm.Message{{Role: "system", Content: system + e.runtimeContext(job.Scope.BotID)}, {Role: "user", Content: text + corrections + event}},
-			terminal: []llm.Tool{memoryAppendTool(lineChars)}, compaction: true, budget: e.Config.Limit("compaction_output_tokens"), thinking: &noThinking})
+			terminal: []llm.Tool{memoryCompactionTool(lineChars)}, compaction: true, budget: e.Config.Limit("compaction_output_tokens"), thinking: &noThinking})
 		if truncated(err) && included > 1 && attempt < 2 {
 			e.log().WarnContext(ctx, "memory compaction truncated; retrying with fewer messages", "job_id", job.ID, "messages", included, "next", included/2)
 			maxMessages = included / 2
 			continue
 		}
 		if err != nil {
-			return outcome, 0, 0, queue.WithPhase(err, phase)
+			return compaction{outcome: outcome}, queue.WithPhase(err, phase)
 		}
-		lines, remove, err := memoryLines(outcome, lineChars, minDate, maxDate)
+		lines, remove, source, err := memoryLines(outcome, lineChars, minDate, maxDate)
 		if err != nil {
-			return outcome, 0, 0, queue.WithPhase(err, phase)
+			e.recordRejected(ctx, job, outcome.Name, "invalid_args", err, outcome.Arguments)
+			e.countFallback(ctx, "invalid_args")
+			return compaction{outcome: outcome}, queue.WithPhase(err, phase)
+		}
+		if source == "prose_fallback" {
+			e.countFallback(ctx, "prose")
 		}
 		count, err := e.DB.Agent().AppendMemory(ctx, job, history.Summary.ThroughID, through, lines, remove, revision)
 		if err != nil {
-			return outcome, 0, 0, err
+			return compaction{outcome: outcome}, err
 		}
-		return outcome, count, included, nil
+		return compaction{outcome: outcome, count: count, absorbed: included, through: through, source: source, lines: lines}, nil
 	}
 }
 

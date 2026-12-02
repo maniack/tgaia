@@ -16,8 +16,8 @@ import (
 )
 
 func TestMemoryLinesClampDatesAndClip(t *testing.T) {
-	r := turnResult{Name: toolMemoryAppend, Arguments: `{"events":[{"date":"2020-01-01","text":"too early"},{"date":"2026-11-29","text":"in range"},{"date":"2027-05-05","text":"future"},{"date":"nope","text":"bad"},{"date":"2026-11-29","text":"  "}],"directives":["Отвечай кратко"],"notes":["` + strings.Repeat("я", 30) + `"],"remove":[3]}`}
-	lines, remove, err := memoryLines(r, 10, "2026-11-28", "2026-11-30")
+	r := turnResult{Name: toolMemoryCompaction, Arguments: `{"events":[{"date":"2020-01-01","text":"too early"},{"date":"2026-11-29","text":"in range"},{"date":"2027-05-05","text":"future"},{"date":"nope","text":"bad"},{"date":"2026-11-29","text":"  "}],"directives":["Отвечай кратко"],"notes":["` + strings.Repeat("я", 30) + `"],"remove":[3]}`}
+	lines, remove, source, err := memoryLines(r, 10, "2026-11-28", "2026-11-30")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,16 +30,37 @@ func TestMemoryLinesClampDatesAndClip(t *testing.T) {
 	if strings.Join(dates, ",") != "2026-11-28,2026-11-29,2026-11-30,2026-11-30" {
 		t.Fatalf("dates %v", dates)
 	}
-	if len(remove) != 1 || remove[0] != 3 || len(lines) != 6 {
+	if len(remove) != 1 || remove[0] != 3 || len(lines) != 6 || source != "tool" {
 		t.Fatalf("lines %+v remove %v", lines, remove)
 	}
 	if n := len([]rune(lines[5].Content)); n != 10 {
 		t.Fatalf("note not clipped: %d runes", n)
 	}
 	// Prose instead of the tool still becomes one event, dated to the batch.
-	lines, _, err = memoryLines(turnResult{Prose: "обсудили релиз"}, 100, "2026-11-28", "2026-11-30")
-	if err != nil || len(lines) != 1 || lines[0].Date != "2026-11-30" {
+	lines, _, source, err = memoryLines(turnResult{Prose: "обсудили релиз"}, 100, "2026-11-28", "2026-11-30")
+	if err != nil || len(lines) != 1 || lines[0].Date != "2026-11-30" || source != "prose_fallback" {
 		t.Fatalf("prose: %+v %v", lines, err)
+	}
+}
+
+// Models copy shapes from the prompt: IDs as "#12", directives as {text}. A
+// single odd field must not cost the whole batch.
+func TestMemoryLinesTolerateShapes(t *testing.T) {
+	r := turnResult{Name: toolMemoryCompaction, Arguments: `{"events":[{"date":"2026-11-29","text":"релиз"}],"directives":[{"text":"Отвечай кратко"}],"notes":["Петя дежурит", {"content":"Бэкап в 3:00"}],"remove":["#12", 7, "[#9]", "x"]}`}
+	lines, remove, _, err := memoryLines(r, 100, "2026-11-28", "2026-11-30")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(lines) != 4 || lines[1].Content != "Отвечай кратко" || lines[3].Content != "Бэкап в 3:00" {
+		t.Fatalf("lines %+v", lines)
+	}
+	if fmt.Sprint(remove) != "[12 7 9]" {
+		t.Fatalf("remove %v", remove)
+	}
+	// What cannot be read is reported with the decoder's reason as detail.
+	_, _, _, err = memoryLines(turnResult{Name: toolMemoryCompaction, Arguments: `{"events":"oops"}`}, 100, "2026-11-28", "2026-11-30")
+	if class, _ := queue.Classify(err); class != "llm_invalid" || !strings.Contains(queue.Detail(err), "invalid_args") {
+		t.Fatalf("err %v class %q detail %q", err, class, queue.Detail(err))
 	}
 }
 
@@ -79,7 +100,7 @@ type compactionModel struct {
 func (m *compactionModel) CompleteTools(ctx context.Context, in []llm.Message, specs []llm.Tool) (llm.Message, error) {
 	for _, spec := range specs {
 		switch spec.Function.Name {
-		case toolMemoryAppend:
+		case toolMemoryCompaction:
 			n := strings.Count(in[1].Content, "[user message_id=")
 			if n > 0 && !regexpTimestamp.MatchString(in[1].Content) {
 				return llm.Message{}, errors.New("compaction messages carry no timestamp")
@@ -89,7 +110,7 @@ func (m *compactionModel) CompleteTools(ctx context.Context, in []llm.Message, s
 				return llm.Message{}, queue.Fail(llm.ClassTruncated, true, errors.New("model output truncated by token limit"))
 			}
 			day := time.Now().UTC().Format(time.DateOnly)
-			return call("a", toolMemoryAppend, fmt.Sprintf(`{"events":[{"date":%q,"text":"батч из %d сообщений"}]}`, day, n)), nil
+			return call("a", toolMemoryCompaction, fmt.Sprintf(`{"events":[{"date":%q,"text":"батч из %d сообщений"}]}`, day, n)), nil
 		case toolMemoryRollup:
 			m.rollups++
 			return call("r", toolMemoryRollup, `{"text":"итог периода"}`), nil
@@ -212,7 +233,7 @@ func TestRetiredToolDenialNamesReplacement(t *testing.T) {
 	var res struct {
 		Content string `json:"content"`
 	}
-	if json.Unmarshal([]byte(out), &res) != nil || !strings.Contains(res.Content, "use memory_append") {
+	if json.Unmarshal([]byte(out), &res) != nil || !strings.Contains(res.Content, "use memory_compaction") {
 		t.Fatalf("denial %s", out)
 	}
 }

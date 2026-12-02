@@ -45,8 +45,8 @@ func (Model) CompleteTools(ctx context.Context, m []llm.Message, tools []llm.Too
 		switch tool.Function.Name {
 		case "reply":
 			return answer("reply", map[string]any{"text": "Это демонстрационный ответ mock-модели. Сообщение прошло через изолированный контекст и DB-очередь. Для живого ответа отключите llm.mock и запустите LM Studio."})
-		case "memory_append":
-			return answer("memory_append", map[string]any{"events": []any{map[string]any{"date": time.Now().UTC().Format(time.DateOnly), "text": "Демонстрационное событие: в чате обсуждали планы и договорённости (ответ mock-модели)."}}})
+		case "memory_compaction":
+			return answer("memory_compaction", map[string]any{"events": []any{map[string]any{"date": time.Now().UTC().Format(time.DateOnly), "text": "Демонстрационное событие: в чате обсуждали планы и договорённости (ответ mock-модели)."}}})
 		case "memory_rollup":
 			return answer("memory_rollup", map[string]any{"text": "Демонстрационная сводка периода (ответ mock-модели)."})
 		case "image_describe":

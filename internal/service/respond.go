@@ -74,6 +74,7 @@ func (e *Engine) responseEvent(job queue.Job, payload agent.JobPayload, history 
 			event["sent_at"] = requestedAt.UTC().Format(time.RFC3339)
 		}
 	}
+	e.clock(event)
 	data, _ := json.Marshal(event)
 	return string(data) + "\n"
 }

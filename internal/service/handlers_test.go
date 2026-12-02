@@ -38,8 +38,8 @@ func (m *testModel) CompleteTools(_ context.Context, in []llm.Message, specs []l
 		switch spec.Function.Name {
 		case toolReply:
 			return terminalCall(m.reply), nil
-		case toolMemoryAppend:
-			return call("final", toolMemoryAppend, `{"events":[],"notes":[`+quote(m.reply)+`]}`), nil
+		case toolMemoryCompaction:
+			return call("final", toolMemoryCompaction, `{"events":[],"notes":[`+quote(m.reply)+`]}`), nil
 		case toolMemoryRollup:
 			return call("final", toolMemoryRollup, `{"text":`+quote(m.reply)+`}`), nil
 		case toolDescribe:
@@ -274,6 +274,7 @@ func TestUncertainSendNotDuplicated(t *testing.T) {
 func TestCompactionContinuesAfterInputLimit(t *testing.T) {
 	e, model, _, scope := engineFixture(t)
 	model.reply = "compact memory"
+	e.Config.Limits = map[string]string{"behavior_review_every": "1000"} // A queued review would hold the scope.
 	ctx := context.Background()
 	for i := int64(1); i <= 100; i++ {
 		accept(t, e, scope, i, strings.Repeat("x", 2000), false)
