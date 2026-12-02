@@ -2,7 +2,7 @@
 ARG GO_VERSION=1.27.3
 ARG ALPINE_VERSION=3.22
 
-FROM --platform=$BUILDPLATFORM node:24-alpine AS web-build
+FROM --platform=$BUILDPLATFORM node:25-alpine AS web-build
 WORKDIR /src/web
 COPY web/package*.json ./
 RUN npm ci
