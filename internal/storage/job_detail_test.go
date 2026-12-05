@@ -76,7 +76,7 @@ func TestJobDiagnosticsAndGlobalFilters(t *testing.T) {
 }
 
 func TestWorkspaceListsAndSources(t *testing.T) {
-	db, _ := databasesAtVersion(t, config.SQLite, 40)
+	db, _ := databasesAtVersion(t, config.SQLite, 47)
 	ctx := context.Background()
 	sc := chat.Scope{AgentID: "test", BotID: 1, ChatID: 100}
 	for i := int64(1); i <= 3; i++ {

@@ -252,7 +252,11 @@ func explicitMemoryContext(memories []agent.ExplicitMemory, budget int) string {
 }
 
 func senderProfileContext(profile agent.TelegramProfile, memories []agent.ProfileMemory, budget int) string {
-	metadata, _ := json.Marshal(map[string]any{"user_id": profile.UserID, "name": profile.Name, "username": profile.Username, "language_code": profile.LanguageCode, "telegram_premium": profile.IsPremium, "is_bot": profile.IsBot})
+	fields := map[string]any{"user_id": profile.UserID, "name": profile.Name, "username": profile.Username, "language_code": profile.LanguageCode, "telegram_premium": profile.IsPremium, "is_bot": profile.IsBot}
+	if birthdate := profile.Birthdate(); birthdate != "" {
+		fields["birthdate"] = birthdate
+	}
+	metadata, _ := json.Marshal(fields)
 	header := "## Sender profile\nTelegram: " + string(metadata) + "\nRemembered facts:\n"
 	var out strings.Builder
 	out.WriteString(header)
@@ -262,6 +266,51 @@ func senderProfileContext(profile agent.TelegramProfile, memories []agent.Profil
 			break
 		}
 		out.WriteString(line)
+	}
+	return out.String()
+}
+
+// birthdaysContext names the sender and the people in the loaded
+// conversation whose birthday is today (UTC, like the prompt clock). It is
+// best effort: a lookup failure only drops the section.
+func (e *Engine) birthdaysContext(ctx context.Context, job queue.Job, history agent.Context) string {
+	ids := make([]int64, 0, len(history.Messages)+1)
+	seen := map[int64]bool{}
+	add := func(id int64) {
+		if id > 0 && !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	if job.SenderChatID == 0 {
+		add(job.ActorUserID)
+	}
+	for _, m := range history.Messages {
+		if m.Role == "user" && !m.IsBot {
+			add(m.UserID)
+		}
+	}
+	profiles, err := e.DB.Agent().KnownBirthdates(ctx, job.Scope.AgentID, ids)
+	if err != nil {
+		return ""
+	}
+	return birthdaysToday(profiles, e.now().UTC())
+}
+
+func birthdaysToday(profiles []agent.TelegramProfile, today time.Time) string {
+	var out strings.Builder
+	for _, p := range profiles {
+		if !p.BirthdayOn(today) {
+			continue
+		}
+		if out.Len() == 0 {
+			out.WriteString("## Birthdays today\nToday (" + today.Format("2006-01-02") + ", UTC) is the birthday of:\n")
+		}
+		out.WriteString("- " + p.Who())
+		if age := p.AgeOn(today); age > 0 {
+			out.WriteString(fmt.Sprintf(" (turns %d)", age))
+		}
+		out.WriteString("\n")
 	}
 	return out.String()
 }
@@ -444,6 +493,7 @@ func (e *Engine) Respond(ctx context.Context, job queue.Job) error {
 		if profile != nil {
 			input += senderProfileContext(*profile, profileMemories, 16000)
 		}
+		input += e.birthdaysContext(ctx, job, history)
 		input += "\n## Event\n" + e.responseEvent(job, payload, history, profile, requestedAt, rewrite)
 		corrections, err := e.correctionsContext(ctx, job.Scope, false)
 		if err != nil {
@@ -1048,11 +1098,15 @@ func (e *Engine) runtimeContext(botID int64) string {
 // clock adds the current time to an event. It goes at the end of the prompt:
 // anything that changes every turn breaks the provider's prefix cache for
 // everything after it.
-func (e *Engine) clock(event map[string]any) {
-	now := time.Now()
+func (e *Engine) now() time.Time {
 	if e.Now != nil {
-		now = e.Now()
+		return e.Now()
 	}
+	return time.Now()
+}
+
+func (e *Engine) clock(event map[string]any) {
+	now := e.now()
 	event["current_time"] = now.UTC().Format(time.RFC3339)
 	event["weekday"] = now.UTC().Weekday().String()
 	event["timezone"] = "UTC"

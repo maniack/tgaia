@@ -160,7 +160,53 @@ type TelegramProfile struct {
 	LanguageCode string `json:"language_code"`
 	IsPremium    bool   `json:"is_premium"`
 	IsBot        bool   `json:"is_bot"`
+	// Birthdate parts from getChat; zero means unknown. BirthYear is also zero
+	// when the user shares only the day and month.
+	BirthDay   int `json:"birth_day"`
+	BirthMonth int `json:"birth_month"`
+	BirthYear  int `json:"birth_year"`
 }
+
+// Birthdate formats the known birthdate as YYYY-MM-DD, or MM-DD without a
+// year; it is empty when unknown.
+func (p TelegramProfile) Birthdate() string {
+	if p.BirthDay <= 0 || p.BirthMonth <= 0 {
+		return ""
+	}
+	if p.BirthYear > 0 {
+		return fmt.Sprintf("%04d-%02d-%02d", p.BirthYear, p.BirthMonth, p.BirthDay)
+	}
+	return fmt.Sprintf("%02d-%02d", p.BirthMonth, p.BirthDay)
+}
+
+// BirthdayOn reports whether the profile's birthday falls on the given day.
+// In non-leap years a 29 February birthday is celebrated on 28 February.
+func (p TelegramProfile) BirthdayOn(day time.Time) bool {
+	if p.BirthDay <= 0 || p.BirthMonth <= 0 {
+		return false
+	}
+	month, date := day.Month(), day.Day()
+	if p.BirthMonth == 2 && p.BirthDay == 29 && month == time.February && date == 28 && !isLeap(day.Year()) {
+		return true
+	}
+	return int(month) == p.BirthMonth && date == p.BirthDay
+}
+
+// AgeOn is the age reached on the given day, or zero when the year is hidden.
+func (p TelegramProfile) AgeOn(day time.Time) int {
+	if p.BirthYear <= 0 || p.BirthYear > day.Year() {
+		return 0
+	}
+	age := day.Year() - p.BirthYear
+	if int(day.Month()) < p.BirthMonth || (int(day.Month()) == p.BirthMonth && day.Day() < p.BirthDay && !p.BirthdayOn(day)) {
+		age--
+	}
+	return age
+}
+
+func (p TelegramProfile) Who() string { return who(p.UserID, p.Name, p.Username) }
+
+func isLeap(year int) bool { return year%4 == 0 && (year%100 != 0 || year%400 == 0) }
 
 type ChatBehavior struct {
 	AgentID        string `json:"agent_id"`

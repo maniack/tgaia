@@ -599,6 +599,13 @@ function Backlog() {
     </Stack>
   );
 }
+// birthdate formats the optional Telegram birthdate as DD.MM or DD.MM.YYYY.
+const birthdate = (r: Row) => {
+  if (!r.birth_day || !r.birth_month) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const date = pad(r.birth_day) + "." + pad(r.birth_month);
+  return r.birth_year ? date + "." + r.birth_year : date;
+};
 export function People({ profiles = false }: { profiles?: boolean }) {
   const w = useWorkspace();
   const [q, setQ] = useRemember("people-search", ""),
@@ -642,6 +649,7 @@ export function People({ profiles = false }: { profiles?: boolean }) {
                 <Text size="sm" c="dimmed">
                   {r.agent_id} · {r.user_id}
                   {r.is_bot ? " · bot" : ""}
+                  {birthdate(r) ? " · birthday " + birthdate(r) : ""}
                 </Text>
               </>
             ),

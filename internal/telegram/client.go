@@ -356,6 +356,32 @@ func (c *Client) Identity(ctx context.Context) (User, error) {
 	err := c.call(ctx, "getMe", map[string]any{}, &u)
 	return u, err
 }
+
+// Birthdate is a user's date of birth; Year is zero when the user hides it.
+type Birthdate struct {
+	Day   int `json:"day"`
+	Month int `json:"month"`
+	Year  int `json:"year"`
+}
+
+// UserBirthdate reads a user's birthdate with getChat. It returns nil without
+// an error when Telegram answers but shows no (valid) birthdate: the user did
+// not set one or hides it from bots.
+func (c *Client) UserBirthdate(ctx context.Context, userID int64) (*Birthdate, error) {
+	var info struct {
+		Type      string     `json:"type"`
+		Birthdate *Birthdate `json:"birthdate"`
+	}
+	if err := c.call(ctx, "getChat", map[string]any{"chat_id": userID}, &info); err != nil {
+		return nil, err
+	}
+	b := info.Birthdate
+	if info.Type != "private" || b == nil || b.Day < 1 || b.Day > 31 || b.Month < 1 || b.Month > 12 || (b.Year != 0 && (b.Year < 1900 || b.Year > time.Now().Year())) {
+		return nil, nil
+	}
+	return b, nil
+}
+
 func (c *Client) Profile(ctx context.Context) (BotProfile, error) {
 	u, err := c.Identity(ctx)
 	if err != nil {

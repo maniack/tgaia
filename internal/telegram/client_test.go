@@ -3,6 +3,7 @@ package telegram
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -243,5 +244,47 @@ func TestModerationRequestsUseExactTelegramPayloads(t *testing.T) {
 		if !ok || permissions["can_send_messages"] != (i == 3) || requests[i].body["use_independent_chat_permissions"] != true {
 			t.Fatalf("restriction payload %d: %+v", i, requests[i].body)
 		}
+	}
+}
+
+func TestUserBirthdate(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		status     int
+		want       *Birthdate
+		rejected   bool
+	}{
+		{name: "full", status: 200, body: `{"ok":true,"result":{"id":7,"type":"private","birthdate":{"day":17,"month":5,"year":1990}}}`, want: &Birthdate{Day: 17, Month: 5, Year: 1990}},
+		{name: "no year", status: 200, body: `{"ok":true,"result":{"id":7,"type":"private","birthdate":{"day":1,"month":12}}}`, want: &Birthdate{Day: 1, Month: 12}},
+		{name: "hidden", status: 200, body: `{"ok":true,"result":{"id":7,"type":"private"}}`},
+		{name: "invalid", status: 200, body: `{"ok":true,"result":{"id":7,"type":"private","birthdate":{"day":40,"month":5}}}`},
+		{name: "not a user", status: 200, body: `{"ok":true,"result":{"id":7,"type":"group","birthdate":{"day":1,"month":1}}}`},
+		{name: "unknown user", status: 400, body: `{"ok":false,"description":"Bad Request: chat not found"}`, rejected: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := New(config.NewSecret("test-token"))
+			client.http.Transport = roundTripFunc(func(request *http.Request) (*http.Response, error) {
+				var body map[string]any
+				_ = json.NewDecoder(request.Body).Decode(&body)
+				if !strings.HasSuffix(request.URL.Path, "/getChat") || body["chat_id"] != float64(7) {
+					t.Fatalf("unexpected request %s %v", request.URL.Path, body)
+				}
+				return &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(tc.body)), Header: make(http.Header)}, nil
+			})
+			got, err := client.UserBirthdate(context.Background(), 7)
+			if tc.rejected {
+				var rejected interface{ Rejected() bool }
+				if err == nil || !errors.As(err, &rejected) {
+					t.Fatalf("want rejection, got %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (got == nil) != (tc.want == nil) || (got != nil && *got != *tc.want) {
+				t.Fatalf("got %+v want %+v", got, tc.want)
+			}
+		})
 	}
 }

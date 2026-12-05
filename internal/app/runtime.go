@@ -575,9 +575,10 @@ func Run(parent context.Context, dbCfg config.Config, base config.App, out io.Wr
 			worker.OnSettleError(r.monitor.OnSettleError)
 			workers = startGroup(ctx, func(ctx context.Context) {
 				var wg sync.WaitGroup
-				wg.Add(2)
+				wg.Add(3)
 				go func() { defer wg.Done(); schedule(ctx, r) }()
 				go func() { defer wg.Done(); sweepChoices(ctx, r) }()
+				go func() { defer wg.Done(); refreshBirthdates(ctx, r) }()
 				r.monitor.WorkerRunning.Store(true)
 				if err := worker.Run(ctx); err != nil {
 					select {
