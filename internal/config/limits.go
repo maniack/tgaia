@@ -16,13 +16,14 @@ type limitSpec struct {
 
 var limitSpecs = map[string]limitSpec{
 	"system_prompt_bytes": {"16000", 1000, 65536, false},
-	"mcp_call_timeout": {"20s", 1000, 3600000, true}, "mcp_result_bytes": {"16000", 1000, 30000, false},
+	"mcp_call_timeout":    {"20s", 1000, 3600000, true}, "mcp_result_bytes": {"16000", 1000, 30000, false},
 	"telegram_timeout": {"35s", 31000, 300000, true}, "image_bytes": {"8388608", 1024, 8388608, false}, "document_bytes": {"262144", 1024, 1048576, false},
 	"worker_concurrency": {"4", 1, 256, false},
 	"worker_poll":        {"1s", 1, 60000, true}, "worker_lease": {"30s", 3000, 3600000, true}, "worker_heartbeat": {"10s", 100, 1200000, true},
 	"worker_timeout": {"12m", 1000, 7200000, true}, "worker_shutdown": {"15s", 1000, 300000, true}, "retry_base": {"1s", 1, 60000, true}, "retry_max": {"1m", 1, 3600000, true},
 	"llm_concurrency": {"4", 1, 256, false}, "llm_timeout": {"5m", 1000, 3600000, true}, "llm_first_token_timeout": {"2m", 1000, 3600000, true}, "llm_idle_timeout": {"45s", 1000, 3600000, true},
-	"llm_input_bytes": {"128000", 16000, 1000000, false}, "llm_output_tokens": {"2048", 64, 65536, false}, "embedding_timeout": {"30s", 1000, 3600000, true},
+	"llm_reasoning_watchdog_bytes": {"16000", 0, 1048576, false},
+	"llm_input_bytes":              {"128000", 16000, 1000000, false}, "llm_output_tokens": {"2048", 64, 65536, false}, "embedding_timeout": {"30s", 1000, 3600000, true},
 	"reply_messages": {"30", 1, 200, false}, "reply_context_bytes": {"100000", 1000, 900000, false},
 	"compaction_messages": {"100", 1, 200, false}, "compaction_input_bytes": {"90000", 1000, 900000, false}, "compaction_output_tokens": {"2048", 64, 65536, false},
 	"compaction_min_messages": {"10", 1, 200, false}, "compaction_summary_chars": {"10000", 500, 32000, false},

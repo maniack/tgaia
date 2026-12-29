@@ -133,6 +133,10 @@ app:
     llm_first_token_timeout: 2m
     # Silence allowed between streamed chunks; a stalled generation fails here.
     llm_idle_timeout: 45s
+    # Reasoning bytes allowed with no answer text or tool call yet. Past this the
+    # model is taken to be looping: the request is dropped and sent once more
+    # without this limit. "0" disables the check.
+    llm_reasoning_watchdog_bytes: "16000"
     # Timeout for one embedding request, independent of the chat ceiling.
     embedding_timeout: 30s
     # Hard byte ceiling for assembled LLM input.

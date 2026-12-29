@@ -47,7 +47,7 @@ type Call struct {
 	Duration       time.Duration
 	TTFT           time.Duration // Zero when no token arrived.
 	Outcome        string        // "ok" or the failure class.
-	AbortCause     string        // "ceiling", "idle", "first_token", "ctx" or "".
+	AbortCause     string        // "ceiling", "idle", "first_token", "reasoning", "ctx" or "".
 	Tail           string        // Last TailRunes of content (or reasoning when content is empty).
 }
 
@@ -130,6 +130,13 @@ func PartialOf(err error) (Partial, bool) {
 	return Partial{}, false
 }
 
+// RunawayReasoning reports whether err comes from the limit set with
+// WithReasoningLimit.
+func RunawayReasoning(err error) bool {
+	p, ok := PartialOf(err)
+	return ok && p.AbortCause == "reasoning"
+}
+
 func tail(text string, runes int) string {
 	if utf8.RuneCountInString(text) <= runes {
 		return text
@@ -173,6 +180,9 @@ func (c *Client) observe(ctx context.Context, span trace.Span, call *Call, p *pr
 			case errors.Is(cause, errFirstToken):
 				call.AbortCause = "first_token"
 			}
+		}
+		if p.runaway {
+			call.AbortCause = "reasoning"
 		}
 		if call.AbortCause == "" && ctx.Err() != nil {
 			call.AbortCause = "ctx"

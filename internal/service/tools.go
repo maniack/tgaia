@@ -86,7 +86,9 @@ func unfinished(phase string) error {
 //   - a turn cut off by the token limit is retried without thinking;
 //   - plain text instead of a call is kept as a draft and the model is asked
 //     once more with terminal tools only; if it still does not call one, a
-//     plain completion over the assembled context is used as the reply.
+//     plain completion over the assembled context is used as the reply, and
+//     the text already written only if that completion is blank;
+//   - a request stuck in its reasoning is dropped and sent once more.
 func (e *Engine) run(ctx context.Context, t turn) (result turnResult, err error) {
 	defer func() {
 		if class, _ := queue.Classify(err); class == "llm_invalid" && queue.Detail(err) == "" {
@@ -144,10 +146,9 @@ func (e *Engine) run(ctx context.Context, t turn) (result turnResult, err error)
 			if err != nil {
 				return result, queue.WithPhase(err, fmt.Sprintf("tool_turn:%d", round))
 			}
-			if strings.TrimSpace(text) == "" {
+			if result.Prose = e.proseOr(ctx, t, round, text, draft); result.Prose == "" {
 				return result, unfinished(fmt.Sprintf("tool_turn:%d", round))
 			}
-			result.Prose = strings.TrimSpace(text)
 			return result, nil
 		}
 		final := forced || len(t.actions) == 0 || round >= t.rounds-1 || calls >= t.calls || uncertain
@@ -217,10 +218,12 @@ func (e *Engine) run(ctx context.Context, t turn) (result turnResult, err error)
 					return result, queue.WithPhase(ferr, phase)
 				}
 				text, ferr := e.complete(ctx, t, fmt.Sprintf("fallback_complete:%d", round), "forced_turn_failed", true, input)
-				if ferr != nil || strings.TrimSpace(text) == "" {
+				if ferr != nil {
 					return result, queue.WithPhase(err, phase)
 				}
-				result.Prose = strings.TrimSpace(text)
+				if result.Prose = e.proseOr(ctx, t, round, text, draft); result.Prose == "" {
+					return result, queue.WithPhase(err, phase)
+				}
 				return result, nil
 			}
 			if err != nil {
@@ -266,8 +269,9 @@ func (e *Engine) run(ctx context.Context, t turn) (result turnResult, err error)
 			e.branch(ctx, t, round, "fallback_complete", "reason", "prose_after_forced", "content_bytes", len(text))
 			// draft is a working note, not a user-facing answer. Run a plain
 			// completion over the assembled context so the model writes a proper
-			// reply. Never deliver the draft: it was written for the bot's own
-			// reasoning, not for the user.
+			// reply. What it wrote so far is only delivered if that completion
+			// comes back blank; the forced turn's text is preferred, since by
+			// then the model had been told to finish.
 			if err := e.reserveModel(ctx, t.job, t.compaction); err != nil {
 				return result, queue.WithPhase(err, phase)
 			}
@@ -275,10 +279,13 @@ func (e *Engine) run(ctx context.Context, t turn) (result turnResult, err error)
 			if err != nil {
 				return result, queue.WithPhase(err, phase)
 			}
-			if strings.TrimSpace(text2) == "" {
+			written := text
+			if blankAnswer(written) {
+				written = draft
+			}
+			if result.Prose = e.proseOr(ctx, t, round, text2, written); result.Prose == "" {
 				return result, unfinished(phase)
 			}
-			result.Prose = strings.TrimSpace(text2)
 			return result, nil
 		}
 		for _, call := range message.ToolCalls {

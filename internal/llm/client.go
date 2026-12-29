@@ -282,7 +282,7 @@ func (c *Client) chat(ctx context.Context, messages []Message, schema json.RawMe
 		// A gateway that ignores stream=true answers with a plain JSON body.
 		result, err = readJSON(reader, p)
 	} else {
-		result, err = readStream(reader, alive, p)
+		result, err = readStream(reader, alive, p, reasoningLimit(ctx))
 	}
 	if err != nil {
 		if reqCtx.Err() != nil || ctx.Err() != nil {
@@ -363,6 +363,7 @@ type progress struct {
 	finish             string
 	calls              []string
 	usage              *rawUsage
+	runaway            bool   // Given up by the reasoning watchdog.
 	id, model          string // Provider response id and model, from the first chunk that has them.
 }
 
@@ -461,7 +462,9 @@ func readJSON(r io.Reader, prog *progress) (assembled, error) {
 // readStream assembles OpenAI-style SSE deltas. Tool calls arrive in fragments
 // keyed by index; arguments are concatenated in order of arrival. Content and
 // reasoning accumulate in prog, so a failed read still shows what arrived.
-func readStream(r *bufio.Reader, alive func(), prog *progress) (assembled, error) {
+// With maxReasoning > 0 a stream that has produced more reasoning than that and
+// nothing else is given up as a runaway generation; see WithReasoningLimit.
+func readStream(r *bufio.Reader, alive func(), prog *progress, maxReasoning int) (assembled, error) {
 	var out assembled
 	content, reasoning := &prog.content, &prog.reasoning
 	type partial struct {
@@ -471,6 +474,7 @@ func readStream(r *bufio.Reader, alive func(), prog *progress) (assembled, error
 	calls := map[int]*partial{}
 	size := 0
 	seen := 0
+	answering := false // Visible text or a tool call has started.
 	for {
 		line, err := r.ReadBytes('\n')
 		if len(line) > 0 {
@@ -515,6 +519,7 @@ func readStream(r *bufio.Reader, alive func(), prog *progress) (assembled, error
 						prog.token()
 						content.WriteString(*delta.Content)
 						size += len(*delta.Content)
+						answering = answering || strings.TrimSpace(*delta.Content) != ""
 					}
 					if text := delta.reasoning(); text != "" {
 						prog.token()
@@ -523,6 +528,7 @@ func readStream(r *bufio.Reader, alive func(), prog *progress) (assembled, error
 					}
 					if len(delta.ToolCalls) > 0 {
 						prog.token()
+						answering = true
 					}
 					for i, fragment := range delta.ToolCalls {
 						index := i
@@ -553,6 +559,10 @@ func readStream(r *bufio.Reader, alive func(), prog *progress) (assembled, error
 						out.finish = *choice.FinishReason
 						prog.finish = out.finish
 					}
+				}
+				if maxReasoning > 0 && !answering && reasoning.Len() > maxReasoning {
+					prog.runaway = true
+					return assembled{}, transient(ClassTimeout, "LLM reasoning does not end")
 				}
 				if size > maxOutputBytes {
 					return assembled{}, transient(ClassInvalid, "invalid LLM response size")
@@ -615,6 +625,7 @@ func (c *Client) validate(result assembled, tools []Tool) (Message, error) {
 type outputBudgetKey struct{}
 type toolChoiceKey struct{}
 type thinkingKey struct{}
+type reasoningLimitKey struct{}
 
 func WithOutputBudget(ctx context.Context, n int) context.Context {
 	return context.WithValue(ctx, outputBudgetKey{}, n)
@@ -635,6 +646,19 @@ func WithToolChoice(ctx context.Context, choice string) context.Context {
 // long reasoning trace only consumes the output budget.
 func WithThinking(ctx context.Context, enabled bool) context.Context {
 	return context.WithValue(ctx, thinkingKey{}, enabled)
+}
+
+// WithReasoningLimit makes a streamed request fail with abort cause "reasoning"
+// once it has produced more than n bytes of reasoning and neither text nor a
+// tool call. A model stuck in a loop never leaves its reasoning, so the caller
+// can start over long before the timeouts fire. 0 disables the check.
+func WithReasoningLimit(ctx context.Context, n int) context.Context {
+	return context.WithValue(ctx, reasoningLimitKey{}, n)
+}
+
+func reasoningLimit(ctx context.Context) int {
+	n, _ := ctx.Value(reasoningLimitKey{}).(int)
+	return n
 }
 
 // ToolChoice returns the tool_choice override carried by ctx, or "".

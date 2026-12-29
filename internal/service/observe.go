@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
@@ -65,20 +66,58 @@ func (e *Engine) recordAborted(ctx context.Context, t turn, step string, err err
 
 // complete is a plain completion labelled for observation.
 func (e *Engine) complete(ctx context.Context, t turn, step, reason string, noThinking bool, input []llm.Message) (string, error) {
-	text, err := e.Model.Complete(llm.WithReason(llm.WithStep(e.callContext(ctx, t, noThinking), step), reason), input)
-	if err != nil {
-		e.recordAborted(ctx, t, step, err)
-	}
-	return text, err
+	return guarded(ctx, e, t, step, reason, noThinking, func(ctx context.Context) (string, error) {
+		return e.Model.Complete(ctx, input)
+	})
 }
 
 // completeTools is a tool-calling request labelled for observation.
 func (e *Engine) completeTools(ctx context.Context, model toolModel, t turn, step, reason string, noThinking bool, input []llm.Message, offered []llm.Tool) (llm.Message, error) {
-	message, err := model.CompleteTools(llm.WithReason(llm.WithStep(e.callContext(ctx, t, noThinking), step), reason), input, offered)
+	return guarded(ctx, e, t, step, reason, noThinking, func(ctx context.Context) (llm.Message, error) {
+		return model.CompleteTools(ctx, input, offered)
+	})
+}
+
+// guarded sends one labelled model request. If the model gets stuck in its
+// reasoning, the request is dropped and sent once more, unchanged and with
+// thinking as before. The second try has no reasoning limit: a question that
+// really needs that much thought must still get its answer.
+func guarded[T any](ctx context.Context, e *Engine, t turn, step, reason string, noThinking bool, call func(context.Context) (T, error)) (T, error) {
+	base := llm.WithStep(e.callContext(ctx, t, noThinking), step)
+	result, err := call(llm.WithReasoningLimit(llm.WithReason(base, reason), e.Config.Limit("llm_reasoning_watchdog_bytes")))
+	if llm.RunawayReasoning(err) && ctx.Err() == nil {
+		partial, _ := llm.PartialOf(err)
+		e.recordAborted(ctx, t, step+":runaway", err)
+		e.log().WarnContext(ctx, "agent branch", "job_id", t.job.ID, "attempt", t.job.Attempt, "kind", t.job.Kind, "step", step, "branch", "runaway_reasoning_retry", "reasoning_bytes", partial.ReasoningBytes)
+		if qerr := e.reserveModel(ctx, t.job, t.compaction); qerr != nil {
+			return result, qerr
+		}
+		result, err = call(llm.WithReason(base, "runaway_reasoning"))
+	}
 	if err != nil {
 		e.recordAborted(ctx, t, step, err)
 	}
-	return message, err
+	return result, err
+}
+
+// blankAnswer reports whether text has nothing to show a user: empty, or only
+// whitespace and punctuation. A lone emoji or digit is a valid answer.
+func blankAnswer(text string) bool {
+	return !strings.ContainsFunc(text, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.IsSymbol(r) })
+}
+
+// proseOr returns the fallback completion or, when that came back blank, the
+// latest text the model wrote in this run. An imperfect answer that exists
+// beats failing the job. It returns "" when there is neither.
+func (e *Engine) proseOr(ctx context.Context, t turn, round int, text, written string) string {
+	if !blankAnswer(text) {
+		return strings.TrimSpace(text)
+	}
+	if blankAnswer(written) {
+		return ""
+	}
+	e.branch(ctx, t, round, "draft_delivered", "fallback_bytes", len(text), "content_bytes", len(written))
+	return strings.TrimSpace(written)
 }
 
 // safeDetail reduces a code-built message (a JSON decoder error, a validator
